@@ -8,24 +8,23 @@ Every chat runs in T3 Code's exact, unmodified `ChatView` — full composer (`@`
 
 ## What it adds
 
-- **Memory Projects vs Code Projects** (clearly separated on **Projects Home**, with `All` / `Memory Projects` / `Code Projects` filters):
-  - **+ New Memory Project** spins up a dedicated workspace via T3's `projectsCreateNew` RPC and pre-wires it with:
-    - `AGENTS.md` (your custom instructions + persistent memory and thread-hygiene rules)
-    - `CLAUDE.md` (`@AGENTS.md` bridge so Claude Code and Codex/Antigravity/Cursor all share the same rules)
-    - `MEMORY.md` (persistent cross-thread memory editable directly in the right rail)
-  - **Code Projects** keep your existing git repos clean (no unasked files) while bubbling projects with **unsettled threads** (`Needs you`, `In progress`, `Done`, `Snoozed`) to the top — with an opt-in **Enable Project Memory** button if you ever want cross-thread memory in a code repo too.
-- **Project Workspace** (2-column Claude Projects layout):
-  - **Main column:** Quick prompt box (`Enter` to send straight into T3's real `ChatView`, `⌘Enter` or **Full composer** for draft mode; `Local` / `Worktree` toggle on Code Projects), followed by the project's threads partitioned using T3's exact live state:
-    1. **Needs you** (pending approval/input, failed, or rate-limited)
-    2. **In progress** (currently running / preparing / waiting)
-    3. **Done (unsettled)** (finished, not yet settled — with quick **Settle** / **Snooze** actions)
-    4. **Snoozed** (with wake time + quick **Wake** / **Settle**)
-    5. **Settled** (collapsed by default)
-  - **Right column ("Project knowledge"):**
-    - **Memory (`MEMORY.md`):** On Memory Projects, displays and edits persistent cross-thread memory directly over T3's workspace file RPC.
-    - **Instructions (`AGENTS.md` / `CLAUDE.md`):** Reads and edits real project instructions (local or remote).
-    - **Files:** Auto-surfaces key docs (`README.md`, `ARCHITECTURE.md`, etc.) and lets you pin any file in the project, preview/edit inline, or insert `@path` into the prompt box.
-- **Native breadcrumb navigation:** Clicking the project name in any thread's header jumps straight back to that project's Workspace.
+- **Initiatives** (compass button at the top of T3's sidebar + boot home screen):
+  - Pure, status-driven grid of your Initiatives — no thread clutter on the cards, no code project duplication (your code repos stay in T3's sidebar).
+  - **New Initiative** spins up a dedicated workspace via T3's `projectsCreateNew` RPC and pre-wires it with:
+    - `STATUS.md` (2–4 line live current status shown right on each Initiative card and workspace header, with a 1-click **Update status** trigger)
+    - `AGENTS.md` (your custom instructions + Lead Orchestrator, status, memory, and thread-hygiene rules)
+    - `CLAUDE.md` (`@AGENTS.md` bridge so Claude Code, Codex, Antigravity, and Cursor all share the same rules)
+    - `MEMORY.md` (persistent cross-thread memory rendered as Markdown and editable in the right rail)
+- **Initiative Workspace** (2-column layout):
+  - **Main column:**
+    - **Current status (`STATUS.md`)** card with a 1-click **Update status** button that asks the Lead Orchestrator to refresh it from active threads and memory.
+    - Persistent **Lead Orchestrator** thread anchored right at the top of the composer — messaging it routes directly into that continuous coordinator thread, with **+ New side thread** for standalone chats and hover **Make Lead Orchestrator** to switch the lead anytime.
+    - Below: side threads partitioned using T3's exact live state (`Needs you`, `In progress`, `Done (unsettled)`, `Snoozed`, collapsed `Settled`).
+  - **Right column:**
+    - **Memory (`MEMORY.md`):** Rendered Markdown with inline edit/save over T3's workspace file RPC.
+    - **Instructions (`AGENTS.md` / `CLAUDE.md`):** Reads and edits real workspace instructions.
+    - **Files:** Auto-surfaces key docs and lets you pin, preview/edit inline, or `@` mention any file.
+- **Native breadcrumb navigation:** Clicking the project name in any thread's header jumps straight to that Initiative or Code Project workspace (where any Code Project can also opt in via **Convert to Initiative**).
 
 ## Install
 
@@ -52,7 +51,7 @@ Then in **T3 Code Desktop**:
 
 ## Safety & privacy
 
-A custom frontend runs with the same desktop permissions as T3 Code's built-in UI. Review [`scripts/apply.mjs`](./scripts/apply.mjs) and [`overlay/`](./overlay/) before installing. T3 Projects does not add any telemetry, external network calls, or separate databases — instructions and files are read/written directly through T3 Code's own workspace RPCs, and only your list of pinned knowledge file paths is stored in `localStorage`.
+A custom frontend runs with the same desktop permissions as T3 Code's built-in UI. Review [`scripts/apply.mjs`](./scripts/apply.mjs) and [`overlay/`](./overlay/) before installing. T3 Projects does not add any telemetry, external network calls, or separate databases — instructions and files are read/written directly through T3 Code's own workspace RPCs, and only your pinned file paths and which projects are Initiatives are stored in `localStorage`.
 
 ## License
 

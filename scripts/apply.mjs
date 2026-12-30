@@ -3,13 +3,16 @@
  * Applies the T3 Projects overlay onto an upstream pingdotgg/t3code checkout.
  * Usage: node scripts/apply.mjs <path-to-t3code-checkout>
  */
-import { cp, readFile, writeFile } from "node:fs/promises";
+import { cp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
 const overlayRoot = join(repoRoot, "overlay");
+
+// Exists only in the overlay, never upstream.
+const OVERLAY_ONLY_DIR = "apps/web/src/components/projects";
 
 const targetArg = process.argv[2];
 if (!targetArg) {
@@ -35,6 +38,8 @@ async function patchFile(relPath, marker, transform) {
 
 async function main() {
   console.log(`Copying overlay into ${targetRoot}...`);
+  // Copying alone would leave behind files the overlay has since renamed or deleted.
+  await rm(join(targetRoot, OVERLAY_ONLY_DIR), { recursive: true, force: true });
   await cp(overlayRoot, targetRoot, { recursive: true, force: true });
 
   // 1. Sidebar.tsx: render <ProjectsSidebarButton /> directly above <SidebarThreadHeader />.
@@ -85,19 +90,20 @@ async function main() {
       );
   });
 
-  // 3. ChatView.tsx: honor one-shot auto-send when launched from ProjectWorkspacePage.
-  await patchFile("apps/web/src/components/ChatView.tsx", "consumeProjectDraftAutoSend", (src) => {
+  // 3. ChatView.tsx: honor one-shot auto-send when launched from ProjectWorkspacePage
+  //    (both new drafts and follow-up messages to an Initiative's Lead Orchestrator thread).
+  await patchFile("apps/web/src/components/ChatView.tsx", "consumeThreadAutoSend", (src) => {
     const importAnchor = 'import { ChatHeader } from "./chat/ChatHeader";';
     const sendAnchor = "const onComposerSendStable = useStableCallback(onSend);";
     if (!src.includes(importAnchor) || !src.includes(sendAnchor)) return src;
     return src
       .replace(
         importAnchor,
-        `${importAnchor}\nimport { consumeProjectDraftAutoSend } from "./projects/projectKnowledgeStore";`,
+        `${importAnchor}\nimport { consumeProjectDraftAutoSend, consumeThreadAutoSend } from "./projects/projectKnowledgeStore";`,
       )
       .replace(
         sendAnchor,
-        `${sendAnchor}\n  // Auto-send drafts launched by pressing Enter on the Project Workspace page.\n  useEffect(() => {\n    if (!draftId || !activeProject) return;\n    const key = \`\${activeProject.environmentId}:\${activeProject.id}\`;\n    if (consumeProjectDraftAutoSend(key)) {\n      void onComposerSendStable();\n    }\n  }, [draftId, activeProject, onComposerSendStable]);`,
+        `${sendAnchor}\n  // Auto-send drafts or Lead Orchestrator follow-ups launched by pressing Enter on the Project/Initiative page.\n  useEffect(() => {\n    if (draftId && activeProject) {\n      const key = \`\${activeProject.environmentId}:\${activeProject.id}\`;\n      if (consumeProjectDraftAutoSend(key)) {\n        void onComposerSendStable();\n      }\n      return;\n    }\n    if (routeKind === "server" && consumeThreadAutoSend(routeThreadKey)) {\n      void onComposerSendStable();\n    }\n  }, [draftId, activeProject, routeKind, routeThreadKey, onComposerSendStable]);`,
       );
   });
 

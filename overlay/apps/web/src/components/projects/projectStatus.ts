@@ -12,6 +12,8 @@ import {
 
 export type ProjectThreadBucket = "needsYou" | "inProgress" | "done" | "snoozed" | "settled";
 
+export type ProjectStatusTone = "warning" | "error" | "info" | "success" | "muted";
+
 export interface ProjectThreadBuckets {
   readonly needsYou: readonly EnvironmentThreadShell[];
   readonly inProgress: readonly EnvironmentThreadShell[];
@@ -67,8 +69,7 @@ export function describeThreadStatus(
   bucket: ProjectThreadBucket,
 ): {
   readonly label: string;
-  readonly tone: "warning" | "error" | "info" | "success" | "muted";
-  readonly pulse?: boolean;
+  readonly tone: ProjectStatusTone;
 } {
   if (bucket === "snoozed") {
     return { label: formatSnoozeUntil(thread.snoozedUntil), tone: "muted" };
@@ -91,11 +92,11 @@ export function describeThreadStatus(
     case "limited":
       return { label: "Rate limited", tone: "warning" };
     case "preparing":
-      return { label: "Preparing", tone: "info", pulse: true };
+      return { label: "Preparing", tone: "info" };
     case "working":
-      return { label: "In progress", tone: "info", pulse: true };
+      return { label: "In progress", tone: "info" };
     case "waiting":
-      return { label: "Waiting", tone: "info", pulse: true };
+      return { label: "Waiting", tone: "info" };
     case "connecting":
     case "reconnecting":
       return { label: "Connecting", tone: "muted" };
@@ -210,6 +211,15 @@ export function formatRelativeTime(iso: string | null | undefined, nowMs = Date.
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 30) return `${diffDay}d ago`;
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function formatThreadActivity(thread: EnvironmentThreadShell): string {
+  return formatRelativeTime(
+    thread.latestRun?.completedAt ??
+      thread.latestUserMessageAt ??
+      thread.updatedAt ??
+      thread.createdAt,
+  );
 }
 
 export function formatSnoozeUntil(snoozedUntil: string | null | undefined): string {

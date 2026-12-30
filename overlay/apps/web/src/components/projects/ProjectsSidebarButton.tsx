@@ -1,11 +1,15 @@
-import { FolderKanbanIcon } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
-import { cn } from "~/lib/utils";
-import { useSidebarMobile } from "../ui/sidebar";
+import { SidebarMenuButton, useSidebarMobile } from "../ui/sidebar";
+import { getInitiativeKeys, subscribeInitiatives } from "./projectKnowledgeStore";
+import { InitiativeIcon } from "./projectPresentation";
 import { buildProjectSummaries } from "./projectStatus";
+
+function getInitiativeKeysSnapshot(): string {
+  return [...getInitiativeKeys()].sort().join("\n");
+}
 
 export const ProjectsSidebarButton = memo(function ProjectsSidebarButton() {
   const navigate = useNavigate();
@@ -14,38 +18,46 @@ export const ProjectsSidebarButton = memo(function ProjectsSidebarButton() {
   const threads = useVisibleThreadShells();
 
   const isActive = useLocation({
-    select: (location) =>
-      location.pathname === "/" || location.pathname.startsWith("/project/"),
+    select: (location) => location.pathname === "/" || location.pathname.startsWith("/project/"),
   });
 
-  const activeProjectCount = useMemo(() => {
-    const summaries = buildProjectSummaries(projects, threads, new Date().toISOString());
-    return summaries.filter((item) => item.buckets.unsettledCount > 0).length;
-  }, [projects, threads]);
+  const initiativeKeysSerialized = useSyncExternalStore(
+    subscribeInitiatives,
+    getInitiativeKeysSnapshot,
+    () => "",
+  );
+  const initiativeKeys = new Set(
+    initiativeKeysSerialized ? initiativeKeysSerialized.split("\n") : [],
+  );
+
+  const activeInitiativeCount = buildProjectSummaries(
+    projects,
+    threads,
+    new Date().toISOString(),
+  ).filter((item) => initiativeKeys.has(item.projectKey) && item.buckets.unsettledCount > 0).length;
 
   return (
-    <div className="px-2 pb-1.5">
-      <button
-        type="button"
-        onClick={() => {
-          if (isMobile) setOpenMobile(false);
-          void navigate({ to: "/" });
-        }}
-        className={cn(
-          "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          isActive
-            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-            : "text-sidebar-foreground/85 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
-        )}
-      >
-        <FolderKanbanIcon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate">Projects</span>
-        {activeProjectCount > 0 ? (
-          <span className="rounded-full bg-sidebar-border/60 px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums text-muted-foreground">
-            {activeProjectCount}
-          </span>
-        ) : null}
-      </button>
-    </div>
+    // The enclosing SidebarGroup already supplies the horizontal inset. px-2 and rounded-md match
+    // the Search row in SidebarThreadHeader, which sits 2px left of a default menu button.
+    <SidebarMenuButton
+      type="button"
+      isActive={isActive}
+      className="mb-1 rounded-md px-2 text-sidebar-muted-foreground"
+      onClick={() => {
+        if (isMobile) setOpenMobile(false);
+        void navigate({ to: "/" });
+      }}
+    >
+      <InitiativeIcon />
+      <span className="min-w-0 flex-1 truncate">Initiatives</span>
+      {activeInitiativeCount > 0 ? (
+        <span
+          className="text-xs font-normal tabular-nums text-sidebar-muted-foreground"
+          title={`${activeInitiativeCount} with unsettled threads`}
+        >
+          {activeInitiativeCount}
+        </span>
+      ) : null}
+    </SidebarMenuButton>
   );
 });

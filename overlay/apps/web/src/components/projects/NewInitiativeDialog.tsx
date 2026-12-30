@@ -4,7 +4,6 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
-import { BrainIcon, SparklesIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { waitForProject } from "~/state/entities";
@@ -23,21 +22,24 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
-  buildMemoryProjectAgentsTemplate,
-  buildMemoryProjectMemoryTemplate,
+  buildInitiativeAgentsTemplate,
+  buildInitiativeMemoryTemplate,
+  buildInitiativeStatusTemplate,
   CLAUDE_MD_BRIDGE_CONTENT,
-  setMemoryProjectKey,
+  setInitiativeKey,
+  STATUS_FILE_NAME,
 } from "./projectKnowledgeStore";
 
-interface NewMemoryProjectDialogProps {
+interface NewInitiativeDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
 
-export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectDialogProps) {
+export function NewInitiativeDialog({ open, onOpenChange }: NewInitiativeDialogProps) {
   const m = useMessages();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
@@ -73,8 +75,8 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
         const err = squashAtomCommandFailure(created);
         toastManager.add({
           type: "error",
-          title: "Could not create Memory Project",
-          description: thrownErrorMessage(err, m) ?? "Project creation failed.",
+          title: "Could not create Initiative",
+          description: thrownErrorMessage(err, m) ?? "Creation failed.",
         });
         return;
       }
@@ -82,11 +84,11 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
       const { projectId, workspaceRoot } = created.value;
       const projectKey = scopedProjectKey(scopeProjectRef(targetEnvId, projectId));
 
-      // Seed AGENTS.md (instructions + memory/thread rules), CLAUDE.md bridge, and MEMORY.md.
+      // Seed AGENTS.md (instructions + status/memory/orchestrator rules), CLAUDE.md bridge, MEMORY.md, and STATUS.md.
       const filesToSeed: ReadonlyArray<{ relativePath: string; contents: string }> = [
         {
           relativePath: "AGENTS.md",
-          contents: buildMemoryProjectAgentsTemplate(trimmedName, instructions),
+          contents: buildInitiativeAgentsTemplate(trimmedName, instructions),
         },
         {
           relativePath: "CLAUDE.md",
@@ -94,7 +96,11 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
         },
         {
           relativePath: "MEMORY.md",
-          contents: buildMemoryProjectMemoryTemplate(trimmedName),
+          contents: buildInitiativeMemoryTemplate(trimmedName),
+        },
+        {
+          relativePath: STATUS_FILE_NAME,
+          contents: buildInitiativeStatusTemplate(),
         },
       ];
 
@@ -113,15 +119,15 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
         }
       }
 
-      setMemoryProjectKey(projectKey, true);
+      setInitiativeKey(projectKey, true);
       await waitForProject(scopeProjectRef(targetEnvId, projectId)).catch(() => null);
 
       toastManager.add({
         type: writeFailed ? "warning" : "success",
         title: `Created ${trimmedName}`,
         description: writeFailed
-          ? "Project created, but some starter memory files could not be written."
-          : "Pre-wired with AGENTS.md, CLAUDE.md, and MEMORY.md.",
+          ? "Created, but some starter files could not be written."
+          : "AGENTS.md, MEMORY.md, and STATUS.md are ready.",
       });
 
       resetForm();
@@ -138,27 +144,21 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-lg">
-        <form onSubmit={(event) => void handleSubmit(event)}>
+        {/* The popup lays out its header, panel, and footer as a flex column; a form box breaks it. */}
+        <form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <BrainIcon className="size-4 text-primary" />
-              New Memory Project
-            </DialogTitle>
+            <DialogTitle>New Initiative</DialogTitle>
             <DialogDescription>
-              Creates a dedicated workspace pre-wired with{" "}
-              <span className="font-mono text-foreground/80">AGENTS.md</span>,{" "}
-              <span className="font-mono text-foreground/80">CLAUDE.md</span>, and{" "}
-              <span className="font-mono text-foreground/80">MEMORY.md</span> so every thread shares
-              instructions and curates persistent cross-thread memory.
+              A workspace where every thread shares the same instructions and memory.
             </DialogDescription>
           </DialogHeader>
 
           <DialogPanel>
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <Label htmlFor="memory-project-name">Project name</Label>
+                <Label htmlFor="initiative-name">Name</Label>
                 <Input
-                  id="memory-project-name"
+                  id="initiative-name"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   placeholder="e.g. Product Strategy, Writing, Tax 2026"
@@ -168,36 +168,42 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="memory-project-instructions">
-                  Custom instructions{" "}
-                  <span className="font-normal text-muted-foreground">(optional)</span>
+                <Label htmlFor="initiative-instructions">
+                  Instructions <span className="font-normal text-muted-foreground">(optional)</span>
                 </Label>
                 <Textarea
-                  id="memory-project-instructions"
+                  id="initiative-instructions"
                   value={instructions}
                   onChange={(event) => setInstructions(event.target.value)}
                   rows={5}
                   disabled={creating}
-                  placeholder="What is this project about? Add goals, tone, constraints, or background context. Memory and thread-hygiene rules are added automatically."
+                  placeholder="Goals, tone, constraints, or background every thread should know."
                 />
               </div>
 
               {environments.length > 1 ? (
                 <div className="space-y-1.5">
-                  <Label htmlFor="memory-project-env">Machine</Label>
-                  <select
-                    id="memory-project-env"
-                    value={targetEnvId ?? ""}
+                  <Label htmlFor="initiative-env">Machine</Label>
+                  <Select
+                    value={targetEnvId}
                     disabled={creating}
-                    onChange={(event) => setSelectedEnvId(event.target.value as EnvironmentId)}
-                    className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                    onValueChange={(next) => setSelectedEnvId(next)}
+                    items={environments.map((env) => ({
+                      value: env.environmentId,
+                      label: env.label ?? env.environmentId,
+                    }))}
                   >
-                    {environments.map((env) => (
-                      <option key={env.environmentId} value={env.environmentId}>
-                        {env.label ?? env.environmentId}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="initiative-env">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {environments.map((env) => (
+                        <SelectItem key={env.environmentId} value={env.environmentId}>
+                          {env.label ?? env.environmentId}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
               ) : null}
             </div>
@@ -219,8 +225,7 @@ export function NewMemoryProjectDialog({ open, onOpenChange }: NewMemoryProjectD
               variant="default"
               disabled={creating || !name.trim() || !targetEnvId}
             >
-              <SparklesIcon className="size-3.5" />
-              {creating ? "Creating…" : "Create Memory Project"}
+              {creating ? "Creating…" : "Create Initiative"}
             </Button>
           </DialogFooter>
         </form>

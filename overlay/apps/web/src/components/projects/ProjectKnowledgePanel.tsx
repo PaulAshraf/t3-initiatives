@@ -3,22 +3,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useMessages } from "gt-react";
-import {
-  AtSignIcon,
-  BookOpenIcon,
-  BrainIcon,
-  CheckIcon,
-  FileCode2Icon,
-  FileTextIcon,
-  PencilIcon,
-  PlusIcon,
-  SaveIcon,
-  SearchIcon,
-  SparklesIcon,
-  TerminalIcon,
-  XIcon,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AtSignIcon, FileTextIcon, PencilIcon, PlusIcon, XIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import {
   useProjectEntriesQuery,
@@ -31,27 +17,36 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
-  buildMemoryProjectAgentsTemplate,
-  buildMemoryProjectMemoryTemplate,
+  isEditableFile,
+  ProjectFileContent,
+  ProjectFileEditor,
+  useProjectFileEditor,
+} from "./ProjectFileContent";
+import {
+  buildInitiativeAgentsTemplate,
+  buildInitiativeMemoryTemplate,
+  buildInitiativeStatusTemplate,
   CLAUDE_MD_BRIDGE_CONTENT,
   getPinnedKnowledgeFiles,
   pinKnowledgeFile,
-  setMemoryProjectKey,
+  setInitiativeKey,
+  STATUS_FILE_NAME,
   unpinKnowledgeFile,
 } from "./projectKnowledgeStore";
 
 interface ProjectKnowledgePanelProps {
   readonly project: EnvironmentProject;
-  readonly isMemoryProject: boolean;
+  readonly isInitiative: boolean;
   readonly onMentionFile: (relativePath: string) => void;
 }
 
-const INSTRUCTION_CANDIDATES_CODE = ["CLAUDE.md", "AGENTS.md"] as const;
-const INSTRUCTION_CANDIDATES_MEMORY = ["AGENTS.md", "CLAUDE.md"] as const;
+const INSTRUCTION_FILES_CODE = ["CLAUDE.md", "AGENTS.md"];
+const INSTRUCTION_FILES_INITIATIVE = ["AGENTS.md", "CLAUDE.md"];
 const MEMORY_FILE_NAME = "MEMORY.md";
 const AUTO_DOC_NAMES = new Set([
   "README.md",
@@ -63,154 +58,136 @@ const AUTO_DOC_NAMES = new Set([
   "PRD.md",
 ]);
 
+/**
+ * Reads the root folder itself. The whole-workspace index leaves out git-ignored files, so an
+ * ignored AGENTS.md would look missing and could be overwritten.
+ */
+function useRootEntries(project: EnvironmentProject) {
+  return useProjectEntriesQuery(project.environmentId, project.workspaceRoot, "");
+}
+
+function RailCard({
+  title,
+  detail,
+  action,
+  children,
+}: {
+  readonly title: string;
+  readonly detail?: ReactNode;
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-border/70 bg-card">
+      <header className="flex h-11 items-center gap-2 pr-2 pl-3.5">
+        <h2 className="text-sm font-medium text-foreground">{title}</h2>
+        {detail}
+        <div className="ml-auto flex shrink-0 items-center">{action}</div>
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function RailFileName({ children }: { readonly children: string }) {
+  return <span className="truncate font-mono text-2xs text-muted-foreground">{children}</span>;
+}
+
+function RailNote({ children }: { readonly children: ReactNode }) {
+  return <p className="px-3.5 pb-3.5 text-xs leading-relaxed text-muted-foreground">{children}</p>;
+}
+
+function EditButton({
+  label,
+  disabled,
+  onClick,
+}: {
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onClick: () => void;
+}) {
+  return (
+    <Button
+      size="xs"
+      variant="ghost-muted"
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      Edit
+    </Button>
+  );
+}
+
 function MemoryCard({
   project,
+  missingOnDisk,
   onSaved,
 }: {
   readonly project: EnvironmentProject;
+  /** Known to be absent, as opposed to not read yet. Only then may the template replace it. */
+  readonly missingOnDisk: boolean;
   readonly onSaved: () => void;
 }) {
-  const m = useMessages();
   const fileQuery = useProjectFileQuery(
     project.environmentId,
     project.workspaceRoot,
     MEMORY_FILE_NAME,
-    true,
   );
-  const writeFile = useAtomCommand(projectEnvironment.writeFile);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const result = await writeFile({
-        environmentId: project.environmentId,
-        input: {
-          cwd: project.workspaceRoot,
-          relativePath: MEMORY_FILE_NAME,
-          contents: draft,
-        },
-      });
-      if (result._tag === "Failure") {
-        const err = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: `Could not save ${MEMORY_FILE_NAME}`,
-          description: thrownErrorMessage(err, m) ?? "Write failed.",
-        });
-        return;
-      }
-      setEditing(false);
-      fileQuery.refresh();
-      onSaved();
-      toastManager.add({ type: "success", title: `Saved ${MEMORY_FILE_NAME}` });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const previewLines = useMemo(() => {
-    const content = fileQuery.data?.contents?.trim();
-    if (!content) return null;
-    const lines = content.split("\n");
-    const clipped = lines.slice(0, 14).join("\n");
-    return lines.length > 14 ? `${clipped}\n…` : clipped;
-  }, [fileQuery.data?.contents]);
+  const editor = useProjectFileEditor(project, () => {
+    fileQuery.refresh();
+    onSaved();
+  });
+  const template = buildInitiativeMemoryTemplate(project.title);
+  const contents = fileQuery.data?.contents ?? "";
 
   return (
-    <div className="rounded-xl border border-primary/25 bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <BrainIcon className="size-4 text-primary" />
-          <h2 className="text-sm font-semibold text-foreground">Memory</h2>
-        </div>
-
-        {!editing ? (
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => {
-              setDraft(
-                fileQuery.data?.contents ?? buildMemoryProjectMemoryTemplate(project.title),
-              );
-              setEditing(true);
-            }}
-          >
-            <PencilIcon className="size-3" />
-            Edit
-          </Button>
-        ) : null}
-      </div>
-
-      {!editing ? (
-        <p className="mt-1 font-mono text-[11px] text-muted-foreground">{MEMORY_FILE_NAME}</p>
-      ) : null}
-
-      {editing ? (
-        <div className="mt-3 space-y-2.5">
-          <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            rows={12}
-            className="font-mono text-xs"
-            placeholder={buildMemoryProjectMemoryTemplate(project.title)}
+    <RailCard
+      title="Memory"
+      detail={<RailFileName>{MEMORY_FILE_NAME}</RailFileName>}
+      action={
+        editor.path === null ? (
+          <EditButton
+            label={`Edit ${MEMORY_FILE_NAME}`}
+            disabled={!isEditableFile(fileQuery.data) && !missingOnDisk}
+            onClick={() => editor.start(MEMORY_FILE_NAME, contents || template)}
           />
-          <div className="flex items-center justify-end gap-1.5">
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={saving}
-              onClick={() => setEditing(false)}
-            >
-              Cancel
-            </Button>
-            <Button size="xs" variant="default" disabled={saving} onClick={() => void handleSave()}>
-              <SaveIcon className="size-3" />
-              {saving ? "Saving…" : "Save"}
-            </Button>
-          </div>
-        </div>
-      ) : fileQuery.isPending && !previewLines ? (
-        <p className="mt-2.5 text-xs text-muted-foreground">Loading {MEMORY_FILE_NAME}…</p>
-      ) : previewLines ? (
-        <pre className="mt-2.5 max-h-56 overflow-y-auto rounded-lg border border-border/50 bg-background/60 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/85">
-          {previewLines}
-        </pre>
+        ) : null
+      }
+    >
+      {editor.path !== null ? (
+        <ProjectFileEditor editor={editor} placeholder={template} />
+      ) : contents.trim() ? (
+        <ProjectFileContent project={project} path={MEMORY_FILE_NAME} contents={contents} />
+      ) : fileQuery.isPending ? (
+        <RailNote>Loading…</RailNote>
+      ) : fileQuery.error && !missingOnDisk ? (
+        <RailNote>{fileQuery.error}</RailNote>
       ) : (
-        <p className="mt-2.5 text-xs text-muted-foreground">
-          No memories recorded yet. Agents update <span className="font-mono">MEMORY.md</span> as
-          you work, or click Edit to add notes directly.
-        </p>
+        <RailNote>Nothing here yet. Agents add decisions and context as you work.</RailNote>
       )}
-    </div>
+    </RailCard>
   );
 }
 
 function InstructionsCard({
   project,
-  isMemoryProject,
+  isInitiative,
 }: {
   readonly project: EnvironmentProject;
-  readonly isMemoryProject: boolean;
+  readonly isInitiative: boolean;
 }) {
-  const m = useMessages();
-  const rootEntries = useProjectEntriesQuery(project.environmentId, project.workspaceRoot);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile);
-  const candidates = isMemoryProject ? INSTRUCTION_CANDIDATES_MEMORY : INSTRUCTION_CANDIDATES_CODE;
-
-  const existingInstructionFiles = useMemo(() => {
-    const entries = rootEntries.data?.entries ?? [];
-    const entryPaths = new Set(entries.filter((e) => e.kind === "file").map((e) => e.path));
-    return candidates.filter((name) => entryPaths.has(name));
-  }, [rootEntries.data, candidates]);
-
+  const rootEntries = useRootEntries(project);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+
+  const rootFiles = new Set(
+    rootEntries.data?.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path),
+  );
+  const files = (isInitiative ? INSTRUCTION_FILES_INITIATIVE : INSTRUCTION_FILES_CODE).filter(
+    (name) => rootFiles.has(name),
+  );
   const activeFile =
-    selectedFile && existingInstructionFiles.includes(selectedFile as "CLAUDE.md" | "AGENTS.md")
-      ? selectedFile
-      : (existingInstructionFiles[0] ?? null);
+    selectedFile !== null && files.includes(selectedFile) ? selectedFile : (files[0] ?? null);
 
   const fileQuery = useProjectFileQuery(
     project.environmentId,
@@ -218,634 +195,495 @@ function InstructionsCard({
     activeFile,
     activeFile !== null,
   );
-
-  const [editingFile, setEditingFile] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const isEditing = editingFile !== null;
-
-  const startEditing = (path: string, initialContent: string) => {
-    setEditingFile(path);
-    setDraft(initialContent);
-  };
-
-  const handleSave = async () => {
-    if (!editingFile) return;
-    setSaving(true);
-    try {
-      const result = await writeFile({
-        environmentId: project.environmentId,
-        input: {
-          cwd: project.workspaceRoot,
-          relativePath: editingFile,
-          contents: draft,
-        },
-      });
-      if (result._tag === "Failure") {
-        const err = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: `Could not save ${editingFile}`,
-          description: thrownErrorMessage(err, m) ?? "Write failed.",
-        });
-        return;
-      }
-      setSelectedFile(editingFile);
-      setEditingFile(null);
-      rootEntries.refresh();
-      fileQuery.refresh();
-      toastManager.add({
-        type: "success",
-        title: `Saved ${editingFile}`,
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const previewLines = useMemo(() => {
-    const content = fileQuery.data?.contents?.trim();
-    if (!content) return null;
-    const lines = content.split("\n");
-    const clipped = lines.slice(0, 12).join("\n");
-    return lines.length > 12 ? `${clipped}\n…` : clipped;
-  }, [fileQuery.data?.contents]);
+  const editor = useProjectFileEditor(project, (path) => {
+    setSelectedFile(path);
+    rootEntries.refresh();
+    fileQuery.refresh();
+  });
+  const contents = fileQuery.data?.contents ?? "";
 
   return (
-    <div className="rounded-xl border border-border/75 bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <BookOpenIcon className="size-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold text-foreground">Instructions</h2>
-        </div>
-
-        {!isEditing && activeFile ? (
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => startEditing(activeFile, fileQuery.data?.contents ?? "")}
-          >
-            <PencilIcon className="size-3" />
-            Edit
-          </Button>
-        ) : null}
-      </div>
-
-      {existingInstructionFiles.length > 1 && !isEditing ? (
-        <div className="mt-2.5 flex items-center gap-1">
-          {existingInstructionFiles.map((fileName) => (
-            <button
-              key={fileName}
-              type="button"
-              onClick={() => setSelectedFile(fileName)}
-              className={cn(
-                "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
-                activeFile === fileName
-                  ? "bg-secondary font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
-              )}
-            >
-              {fileName}
-            </button>
-          ))}
-        </div>
-      ) : activeFile && !isEditing ? (
-        <p className="mt-1 font-mono text-[11px] text-muted-foreground">{activeFile}</p>
-      ) : null}
-
-      {isEditing ? (
-        <div className="mt-3 space-y-2.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span className="font-mono">{editingFile}</span>
-          </div>
-          <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            rows={10}
-            className="font-mono text-xs"
-            placeholder="# Project instructions&#10;&#10;Add architecture notes, conventions, and preferences for agents working in this project."
+    <RailCard
+      title="Instructions"
+      detail={
+        editor.path !== null ? (
+          <RailFileName>{editor.path}</RailFileName>
+        ) : activeFile !== null && files.length === 1 ? (
+          <RailFileName>{activeFile}</RailFileName>
+        ) : null
+      }
+      action={
+        editor.path === null && activeFile !== null ? (
+          <EditButton
+            label={`Edit ${activeFile}`}
+            disabled={!isEditableFile(fileQuery.data)}
+            onClick={() => editor.start(activeFile, contents)}
           />
-          <div className="flex items-center justify-end gap-1.5">
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={saving}
-              onClick={() => setEditingFile(null)}
-            >
-              Cancel
-            </Button>
-            <Button size="xs" variant="default" disabled={saving} onClick={() => void handleSave()}>
-              <SaveIcon className="size-3" />
-              {saving ? "Saving…" : "Save"}
-            </Button>
-          </div>
-        </div>
-      ) : activeFile ? (
-        <div className="mt-2.5">
-          {fileQuery.isPending && !previewLines ? (
-            <p className="text-xs text-muted-foreground">Loading {activeFile}…</p>
-          ) : previewLines ? (
-            <pre className="max-h-48 overflow-y-auto rounded-lg border border-border/50 bg-background/60 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/85">
-              {previewLines}
-            </pre>
+        ) : null
+      }
+    >
+      {editor.path !== null ? (
+        <ProjectFileEditor
+          editor={editor}
+          placeholder="Goals, conventions, and preferences every agent here should follow."
+        />
+      ) : activeFile !== null ? (
+        <>
+          {files.length > 1 ? (
+            <div className="px-3.5 pb-3">
+              <ToggleGroup
+                aria-label="Instructions file"
+                value={[activeFile]}
+                onValueChange={(next) => {
+                  const file = next[0];
+                  if (typeof file === "string") setSelectedFile(file);
+                }}
+              >
+                {files.map((file) => (
+                  <Toggle key={file} value={file} className="sm:text-xs">
+                    {file}
+                  </Toggle>
+                ))}
+              </ToggleGroup>
+            </div>
+          ) : null}
+          {contents.trim() ? (
+            <ProjectFileContent
+              key={activeFile}
+              project={project}
+              path={activeFile}
+              contents={contents}
+            />
           ) : (
-            <p className="text-xs text-muted-foreground">
-              {activeFile} is empty. Click Edit to add project instructions.
-            </p>
+            <RailNote>
+              {fileQuery.isPending ? "Loading…" : (fileQuery.error ?? "This file is empty.")}
+            </RailNote>
           )}
-        </div>
+        </>
+      ) : rootEntries.data === null ? (
+        <RailNote>{rootEntries.error ?? "Loading…"}</RailNote>
       ) : (
-        <div className="mt-3 space-y-2.5">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Add a <span className="font-mono text-foreground/80">CLAUDE.md</span> or{" "}
-            <span className="font-mono text-foreground/80">AGENTS.md</span> file to give every agent
-            in this project persistent instructions.
-          </p>
-          <div className="flex flex-wrap items-center gap-1.5">
+        <>
+          <RailNote>Give every agent in this project the same standing instructions.</RailNote>
+          <div className="flex flex-wrap items-center gap-1.5 px-3.5 pb-3.5">
             <Button
               size="xs"
               variant="outline"
               onClick={() =>
-                startEditing(
+                editor.start(
                   "CLAUDE.md",
                   `# ${project.title}\n\n## Project context\n\n## Conventions & preferences\n`,
                 )
               }
             >
-              <PlusIcon className="size-3" />
               Create CLAUDE.md
             </Button>
             <Button
               size="xs"
               variant="ghost-muted"
               onClick={() =>
-                startEditing("AGENTS.md", `# ${project.title}\n\n## Agent instructions\n`)
+                editor.start("AGENTS.md", `# ${project.title}\n\n## Agent instructions\n`)
               }
             >
-              <PlusIcon className="size-3" />
-              AGENTS.md
+              Create AGENTS.md
             </Button>
           </div>
-        </div>
+        </>
       )}
-    </div>
+    </RailCard>
   );
 }
 
-function KnowledgeFileViewer({
+function FileViewer({
   project,
-  relativePath,
+  path,
   onClose,
   onMention,
 }: {
   readonly project: EnvironmentProject;
-  readonly relativePath: string;
+  readonly path: string;
   readonly onClose: () => void;
   readonly onMention: (relativePath: string) => void;
 }) {
-  const m = useMessages();
-  const fileQuery = useProjectFileQuery(project.environmentId, project.workspaceRoot, relativePath);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const result = await writeFile({
-        environmentId: project.environmentId,
-        input: {
-          cwd: project.workspaceRoot,
-          relativePath,
-          contents: draft,
-        },
-      });
-      if (result._tag === "Failure") {
-        const err = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: `Could not save ${relativePath}`,
-          description: thrownErrorMessage(err, m) ?? "Write failed.",
-        });
-        return;
-      }
-      setEditing(false);
-      fileQuery.refresh();
-      toastManager.add({ type: "success", title: `Saved ${relativePath}` });
-    } finally {
-      setSaving(false);
-    }
-  };
+  const fileQuery = useProjectFileQuery(project.environmentId, project.workspaceRoot, path);
+  const editor = useProjectFileEditor(project, () => fileQuery.refresh());
+  const file = fileQuery.data;
 
   return (
-    <div className="mt-3 rounded-lg border border-border/75 bg-background/80 p-3">
-      <div className="flex items-center justify-between gap-2 pb-2 border-b border-border/50">
-        <span className="min-w-0 truncate font-mono text-xs font-medium text-foreground">
-          {relativePath}
+    <div className="border-t border-border/60">
+      <div className="flex h-10 items-center gap-2 pr-2 pl-3.5">
+        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+          {path}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center">
           <SharedTooltipTrigger
-            label="Mention in new chat"
+            label="Mention in a new thread"
             render={
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label="Mention in new chat"
-                onClick={() => onMention(relativePath)}
+                aria-label={`Mention ${path}`}
+                onClick={() => onMention(path)}
               >
                 <AtSignIcon />
               </Button>
             }
           />
-          {!editing && fileQuery.data && !fileQuery.data.readOnly ? (
-            <Button
-              size="icon-xs"
-              variant="ghost-muted"
-              aria-label="Edit file"
-              onClick={() => {
-                setDraft(fileQuery.data?.contents ?? "");
-                setEditing(true);
-              }}
-            >
-              <PencilIcon />
-            </Button>
+          {editor.path === null && isEditableFile(file) ? (
+            <SharedTooltipTrigger
+              label="Edit"
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={`Edit ${path}`}
+                  onClick={() => editor.start(path, file.contents)}
+                >
+                  <PencilIcon />
+                </Button>
+              }
+            />
           ) : null}
-          <Button size="icon-xs" variant="ghost-muted" aria-label="Close preview" onClick={onClose}>
-            <XIcon />
-          </Button>
+          <SharedTooltipTrigger
+            label="Close"
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label="Close preview"
+                onClick={onClose}
+              >
+                <XIcon />
+              </Button>
+            }
+          />
         </div>
       </div>
 
-      {editing ? (
-        <div className="mt-2.5 space-y-2">
-          <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            rows={12}
-            className="font-mono text-xs"
-          />
-          <div className="flex items-center justify-end gap-1.5">
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={saving}
-              onClick={() => setEditing(false)}
-            >
-              Cancel
-            </Button>
-            <Button size="xs" variant="default" disabled={saving} onClick={() => void handleSave()}>
-              <CheckIcon className="size-3" />
-              {saving ? "Saving…" : "Save"}
-            </Button>
-          </div>
-        </div>
-      ) : fileQuery.isPending ? (
-        <p className="mt-2.5 text-xs text-muted-foreground">Reading file…</p>
-      ) : fileQuery.error ? (
-        <p className="mt-2.5 text-xs text-destructive-foreground">{fileQuery.error}</p>
+      {editor.path !== null ? (
+        <ProjectFileEditor editor={editor} />
+      ) : file?.contents.trim() ? (
+        <ProjectFileContent project={project} path={path} contents={file.contents} />
       ) : (
-        <pre className="mt-2.5 max-h-64 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/85">
-          {fileQuery.data?.contents || "(Empty file)"}
-        </pre>
+        <RailNote>
+          {fileQuery.isPending ? "Loading…" : (fileQuery.error ?? "This file is empty.")}
+        </RailNote>
       )}
+    </div>
+  );
+}
+
+function FilePicker({
+  project,
+  pinnedFiles,
+  onPin,
+}: {
+  readonly project: EnvironmentProject;
+  readonly pinnedFiles: readonly string[];
+  readonly onPin: (path: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const picker = useProjectFilePickerQuery(project.environmentId, project.workspaceRoot, query, 12);
+
+  return (
+    <div className="pb-2">
+      <div className="px-3.5 pb-1.5">
+        <Input
+          size="compact"
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search files to pin…"
+          aria-label="Search files to pin"
+          autoFocus
+        />
+      </div>
+      {picker.entries.length === 0 ? (
+        <p className="px-3.5 py-1.5 text-xs text-muted-foreground">
+          {picker.isPending ? "Searching…" : "No matching files."}
+        </p>
+      ) : (
+        <ScrollArea scrollFade observeContent className="h-auto max-h-44">
+          <div className="px-1.5">
+            {picker.entries.map((entry) => {
+              const alreadyPinned = pinnedFiles.includes(entry.path);
+              return (
+                <button
+                  key={entry.path}
+                  type="button"
+                  disabled={alreadyPinned}
+                  onClick={() => onPin(entry.path)}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-64"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground/85">
+                    {entry.path}
+                  </span>
+                  {alreadyPinned ? (
+                    <span className="shrink-0 text-2xs text-muted-foreground">Pinned</span>
+                  ) : (
+                    <PlusIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      )}
+    </div>
+  );
+}
+
+function FilesCard({
+  project,
+  projectKey,
+  rootDocs,
+  onMentionFile,
+}: {
+  readonly project: EnvironmentProject;
+  readonly projectKey: string;
+  readonly rootDocs: readonly string[];
+  readonly onMentionFile: (relativePath: string) => void;
+}) {
+  const [pinnedFiles, setPinnedFiles] = useState(() => getPinnedKnowledgeFiles(projectKey));
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [viewingFile, setViewingFile] = useState<string | null>(null);
+
+  // MEMORY.md and STATUS.md have their own dedicated cards.
+  const files = [...new Set([...pinnedFiles, ...rootDocs])].filter(
+    (path) => path !== MEMORY_FILE_NAME && path !== STATUS_FILE_NAME,
+  );
+
+  return (
+    <RailCard
+      title="Files"
+      action={
+        <Button size="xs" variant="ghost-muted" onClick={() => setPickerOpen((open) => !open)}>
+          {pickerOpen ? "Done" : "Pin file"}
+        </Button>
+      }
+    >
+      {pickerOpen ? (
+        <FilePicker
+          project={project}
+          pinnedFiles={pinnedFiles}
+          onPin={(path) => {
+            setPinnedFiles(pinKnowledgeFile(projectKey, path));
+            setPickerOpen(false);
+          }}
+        />
+      ) : null}
+
+      {files.length > 0 ? (
+        <ul className={cn("px-1.5 pb-1.5", pickerOpen && "border-t border-border/60 pt-1.5")}>
+          {files.map((path) => {
+            const isViewing = viewingFile === path;
+            return (
+              <li
+                key={path}
+                className={cn(
+                  "group flex h-8 items-center gap-1 rounded-md pr-1.5 hover:bg-accent has-[[data-file-row]:focus-visible]:ring-2 has-[[data-file-row]:focus-visible]:ring-inset has-[[data-file-row]:focus-visible]:ring-ring",
+                  isViewing && "bg-accent",
+                )}
+              >
+                <button
+                  type="button"
+                  data-file-row
+                  aria-expanded={isViewing}
+                  onClick={() => setViewingFile(isViewing ? null : path)}
+                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2 text-left outline-none"
+                >
+                  <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-mono text-xs text-foreground/85">{path}</span>
+                </button>
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 pointer-coarse:opacity-100">
+                  <SharedTooltipTrigger
+                    label="Mention in a new thread"
+                    render={
+                      <Button
+                        size="icon-micro"
+                        variant="ghost-muted"
+                        aria-label={`Mention ${path}`}
+                        onClick={() => onMentionFile(path)}
+                      >
+                        <AtSignIcon />
+                      </Button>
+                    }
+                  />
+                  {pinnedFiles.includes(path) ? (
+                    <SharedTooltipTrigger
+                      label="Unpin"
+                      render={
+                        <Button
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={`Unpin ${path}`}
+                          onClick={() => {
+                            setPinnedFiles(unpinKnowledgeFile(projectKey, path));
+                            if (isViewing) setViewingFile(null);
+                          }}
+                        >
+                          <XIcon />
+                        </Button>
+                      }
+                    />
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : pickerOpen ? null : (
+        <RailNote>Pin docs or notes to read them here and @mention them in new threads.</RailNote>
+      )}
+
+      {viewingFile !== null ? (
+        <FileViewer
+          key={viewingFile}
+          project={project}
+          path={viewingFile}
+          onClose={() => setViewingFile(null)}
+          onMention={onMentionFile}
+        />
+      ) : null}
+    </RailCard>
+  );
+}
+
+/** Opt-in: a code project gets no files from us until its owner asks for them here. */
+function ConvertToInitiative({
+  project,
+  projectKey,
+  rootFiles,
+  onConverted,
+}: {
+  readonly project: EnvironmentProject;
+  readonly projectKey: string;
+  readonly rootFiles: ReadonlySet<string>;
+  readonly onConverted: () => void;
+}) {
+  const m = useMessages();
+  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const [converting, setConverting] = useState(false);
+
+  const convert = async () => {
+    if (converting) return;
+    setConverting(true);
+    const filesToSeed = [
+      { relativePath: MEMORY_FILE_NAME, contents: buildInitiativeMemoryTemplate(project.title) },
+      { relativePath: STATUS_FILE_NAME, contents: buildInitiativeStatusTemplate() },
+      { relativePath: "AGENTS.md", contents: buildInitiativeAgentsTemplate(project.title) },
+      { relativePath: "CLAUDE.md", contents: CLAUDE_MD_BRIDGE_CONTENT },
+    ].filter((file) => !rootFiles.has(file.relativePath));
+
+    for (const file of filesToSeed) {
+      const result = await writeFile({
+        environmentId: project.environmentId,
+        input: { cwd: project.workspaceRoot, ...file },
+      });
+      if (result._tag === "Failure") {
+        setConverting(false);
+        // Files written before this one are on disk, so the listing has to show them.
+        onConverted();
+        toastManager.add({
+          type: "error",
+          title: `Could not create ${file.relativePath}`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? "Write failed.",
+        });
+        return;
+      }
+    }
+
+    setConverting(false);
+    setInitiativeKey(projectKey, true);
+    onConverted();
+    toastManager.add({
+      type: "success",
+      title: `${project.title} is now an Initiative`,
+      description: `Created ${filesToSeed.map((file) => file.relativePath).join(", ")}.`,
+    });
+  };
+
+  return (
+    <div className="px-3.5 pt-1">
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Make this an Initiative to share memory across threads. Adds{" "}
+        <span className="font-mono text-2xs">MEMORY.md</span>, plus{" "}
+        <span className="font-mono text-2xs">AGENTS.md</span> and{" "}
+        <span className="font-mono text-2xs">CLAUDE.md</span> if they’re missing.
+      </p>
+      <Button
+        size="xs"
+        variant="outline"
+        className="mt-2.5"
+        disabled={converting}
+        onClick={() => void convert()}
+      >
+        {converting ? "Converting…" : "Convert to Initiative"}
+      </Button>
     </div>
   );
 }
 
 export function ProjectKnowledgePanel({
   project,
-  isMemoryProject,
+  isInitiative,
   onMentionFile,
 }: ProjectKnowledgePanelProps) {
-  const m = useMessages();
   const projectKey = scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
-  const rootEntries = useProjectEntriesQuery(project.environmentId, project.workspaceRoot);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile);
-
-  const [pinnedFiles, setPinnedFiles] = useState<string[]>(() =>
-    getPinnedKnowledgeFiles(projectKey),
+  const rootEntries = useRootEntries(project);
+  const listing = rootEntries.data;
+  const rootFiles = new Set(
+    listing?.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path),
   );
-  const [addingFile, setAddingFile] = useState(false);
-  const [pickerQuery, setPickerQuery] = useState("");
-  const [viewingFile, setViewingFile] = useState<string | null>(null);
-  const [enablingMemory, setEnablingMemory] = useState(false);
+  // A truncated listing proves a file exists, never that it is missing.
+  const listingIsComplete = listing !== null && !listing.truncated;
+  const hasMemoryFile = rootFiles.has(MEMORY_FILE_NAME);
 
-  const hasMemoryFileOnDisk = useMemo(() => {
-    const entries = rootEntries.data?.entries ?? [];
-    return entries.some((entry) => entry.kind === "file" && entry.path === MEMORY_FILE_NAME);
-  }, [rootEntries.data]);
-
-  const hasAgentsOnDisk = useMemo(() => {
-    const entries = rootEntries.data?.entries ?? [];
-    return entries.some((entry) => entry.kind === "file" && entry.path === "AGENTS.md");
-  }, [rootEntries.data]);
-
-  const hasClaudeOnDisk = useMemo(() => {
-    const entries = rootEntries.data?.entries ?? [];
-    return entries.some((entry) => entry.kind === "file" && entry.path === "CLAUDE.md");
-  }, [rootEntries.data]);
-
-  // Sync MEMORY.md detection into the Memory Projects registry so Projects Home stays accurate.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors on-disk MEMORY.md presence into localStorage registry for Projects Home
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors MEMORY.md on disk into the localStorage registry that Projects Home reads
   useEffect(() => {
-    if (!rootEntries.data) return;
-    if (hasMemoryFileOnDisk) {
-      setMemoryProjectKey(projectKey, true);
-    }
-  }, [rootEntries.data, hasMemoryFileOnDisk, projectKey]);
+    if (hasMemoryFile) setInitiativeKey(projectKey, true);
+  }, [hasMemoryFile, projectKey]);
 
-  const effectiveIsMemory = isMemoryProject || hasMemoryFileOnDisk;
-
-  const picker = useProjectFilePickerQuery(
-    project.environmentId,
-    project.workspaceRoot,
-    pickerQuery,
-    12,
-  );
-
-  const discoveredDocs = useMemo(() => {
-    const entries = rootEntries.data?.entries ?? [];
-    return entries
-      .filter((entry) => entry.kind === "file" && AUTO_DOC_NAMES.has(entry.path))
-      .map((entry) => entry.path);
-  }, [rootEntries.data]);
-
-  const knowledgeFiles = useMemo(() => {
-    const seen = new Set<string>([MEMORY_FILE_NAME]);
-    const list: Array<{ path: string; pinned: boolean }> = [];
-    for (const path of pinnedFiles) {
-      if (seen.has(path)) continue;
-      seen.add(path);
-      list.push({ path, pinned: true });
-    }
-    for (const path of discoveredDocs) {
-      if (seen.has(path)) continue;
-      seen.add(path);
-      list.push({ path, pinned: false });
-    }
-    return list;
-  }, [pinnedFiles, discoveredDocs]);
-
-  const handlePin = (path: string) => {
-    setPinnedFiles(pinKnowledgeFile(projectKey, path));
-    setPickerQuery("");
-    setAddingFile(false);
-  };
-
-  const handleUnpin = (path: string) => {
-    setPinnedFiles(unpinKnowledgeFile(projectKey, path));
-    if (viewingFile === path) setViewingFile(null);
-  };
-
-  const handleEnableMemoryProject = async () => {
-    if (enablingMemory) return;
-    setEnablingMemory(true);
-    try {
-      const memResult = await writeFile({
-        environmentId: project.environmentId,
-        input: {
-          cwd: project.workspaceRoot,
-          relativePath: MEMORY_FILE_NAME,
-          contents: buildMemoryProjectMemoryTemplate(project.title),
-        },
-      });
-      if (memResult._tag === "Failure") {
-        const err = squashAtomCommandFailure(memResult);
-        toastManager.add({
-          type: "error",
-          title: "Could not enable Project Memory",
-          description: thrownErrorMessage(err, m) ?? "Write failed.",
-        });
-        return;
-      }
-
-      if (!hasAgentsOnDisk) {
-        await writeFile({
-          environmentId: project.environmentId,
-          input: {
-            cwd: project.workspaceRoot,
-            relativePath: "AGENTS.md",
-            contents: buildMemoryProjectAgentsTemplate(project.title),
-          },
-        });
-      }
-      if (!hasClaudeOnDisk) {
-        await writeFile({
-          environmentId: project.environmentId,
-          input: {
-            cwd: project.workspaceRoot,
-            relativePath: "CLAUDE.md",
-            contents: CLAUDE_MD_BRIDGE_CONTENT,
-          },
-        });
-      }
-
-      setMemoryProjectKey(projectKey, true);
-      rootEntries.refresh();
-      toastManager.add({
-        type: "success",
-        title: "Project Memory enabled",
-        description: "Created MEMORY.md (and starter AGENTS.md if absent).",
-      });
-    } finally {
-      setEnablingMemory(false);
-    }
-  };
+  const showAsInitiative = isInitiative || hasMemoryFile;
 
   return (
-    <aside className="space-y-4">
-      {effectiveIsMemory ? (
-        <MemoryCard project={project} onSaved={() => rootEntries.refresh()} />
+    <aside aria-label="Project knowledge" className="space-y-3">
+      {showAsInitiative ? (
+        <MemoryCard
+          project={project}
+          missingOnDisk={listingIsComplete && !hasMemoryFile}
+          onSaved={rootEntries.refresh}
+        />
       ) : null}
 
-      <InstructionsCard project={project} isMemoryProject={effectiveIsMemory} />
+      <InstructionsCard project={project} isInitiative={showAsInitiative} />
 
-      <div className="rounded-xl border border-border/75 bg-card p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileTextIcon className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold text-foreground">Files</h2>
-            {knowledgeFiles.length > 0 ? (
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {knowledgeFiles.length}
-              </span>
-            ) : null}
-          </div>
-
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => setAddingFile((prev) => !prev)}
-          >
-            {addingFile ? <XIcon className="size-3" /> : <PlusIcon className="size-3" />}
-            {addingFile ? "Close" : "Pin file"}
-          </Button>
-        </div>
-
-        {addingFile ? (
-          <div className="mt-3 space-y-2">
-            <div className="relative">
-              <Input
-                size="compact"
-                value={pickerQuery}
-                onChange={(event) => setPickerQuery(event.target.value)}
-                placeholder="Search project files to pin…"
-                autoFocus
-              />
-            </div>
-            <div className="max-h-44 space-y-0.5 overflow-y-auto rounded-lg border border-border/60 bg-background/60 p-1">
-              {picker.isPending && picker.entries.length === 0 ? (
-                <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
-                  <SearchIcon className="size-3" />
-                  <span>Searching files…</span>
-                </div>
-              ) : picker.entries.length === 0 ? (
-                <p className="px-2 py-2 text-xs text-muted-foreground">No matching files.</p>
-              ) : (
-                picker.entries.map((entry) => {
-                  const alreadyPinned = pinnedFiles.includes(entry.path);
-                  return (
-                    <button
-                      key={entry.path}
-                      type="button"
-                      disabled={alreadyPinned}
-                      onClick={() => handlePin(entry.path)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[11px] text-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:opacity-50"
-                    >
-                      <span className="truncate">{entry.path}</span>
-                      {alreadyPinned ? (
-                        <span className="shrink-0 font-sans text-[10px] text-muted-foreground">
-                          Pinned
-                        </span>
-                      ) : (
-                        <PlusIcon className="size-3 shrink-0 text-muted-foreground" />
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        ) : null}
-
-        {knowledgeFiles.length > 0 ? (
-          <div className="mt-2.5 space-y-1">
-            {knowledgeFiles.map(({ path, pinned }) => {
-              const isSelected = viewingFile === path;
-              return (
-                <div
-                  key={path}
-                  className={cn(
-                    "group flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors",
-                    isSelected ? "bg-accent/70" : "hover:bg-accent/40",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setViewingFile(isSelected ? null : path)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-                  >
-                    <FileCode2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-mono text-xs text-foreground">{path}</span>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    <SharedTooltipTrigger
-                      label={`Mention @${path}`}
-                      render={
-                        <Button
-                          size="icon-micro"
-                          variant="ghost-muted"
-                          aria-label={`Mention ${path}`}
-                          onClick={() => onMentionFile(path)}
-                        >
-                          <AtSignIcon />
-                        </Button>
-                      }
-                    />
-                    {pinned ? (
-                      <SharedTooltipTrigger
-                        label="Unpin file"
-                        render={
-                          <Button
-                            size="icon-micro"
-                            variant="ghost-muted"
-                            aria-label={`Unpin ${path}`}
-                            onClick={() => handleUnpin(path)}
-                          >
-                            <XIcon />
-                          </Button>
-                        }
-                      />
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">
-            Pin key docs, specs, or notes here for quick reading and{" "}
-            <span className="font-mono">@file</span> mentions when starting new chats.
-          </p>
-        )}
-
-        {viewingFile ? (
-          <KnowledgeFileViewer
-            project={project}
-            relativePath={viewingFile}
-            onClose={() => setViewingFile(null)}
-            onMention={onMentionFile}
-          />
-        ) : null}
-      </div>
+      <FilesCard
+        project={project}
+        projectKey={projectKey}
+        rootDocs={[...rootFiles].filter((path) => AUTO_DOC_NAMES.has(path))}
+        onMentionFile={onMentionFile}
+      />
 
       {project.scripts.length > 0 ? (
-        <div className="rounded-xl border border-border/75 bg-card p-4">
-          <div className="flex items-center gap-2">
-            <TerminalIcon className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold text-foreground">Project scripts</h2>
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+        <RailCard title="Scripts">
+          <div className="flex flex-wrap gap-1.5 px-3.5 pb-3.5">
             {project.scripts.map((script) => (
-              <Badge
-                key={script.id}
-                variant="outline"
-                size="default"
-                className="font-mono text-[11px]"
-              >
+              <Badge key={script.id} variant="secondary">
                 {script.name}
               </Badge>
             ))}
           </div>
-        </div>
+        </RailCard>
       ) : null}
 
-      {!effectiveIsMemory ? (
-        <div className="rounded-xl border border-dashed border-border/70 bg-card/40 p-4">
-          <div className="flex items-center gap-2">
-            <BrainIcon className="size-3.5 text-muted-foreground" />
-            <span className="text-xs font-medium text-foreground">
-              Want cross-thread memory here?
-            </span>
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Adds <span className="font-mono">MEMORY.md</span> and marks this as a Memory Project
-            (opt-in; never touches your repo unasked).
-          </p>
-          <Button
-            size="xs"
-            variant="outline"
-            className="mt-2.5"
-            disabled={enablingMemory}
-            onClick={() => void handleEnableMemoryProject()}
-          >
-            <SparklesIcon className="size-3" />
-            {enablingMemory ? "Enabling…" : "Enable Project Memory"}
-          </Button>
-        </div>
+      {!showAsInitiative && listingIsComplete ? (
+        <ConvertToInitiative
+          project={project}
+          projectKey={projectKey}
+          rootFiles={rootFiles}
+          onConverted={rootEntries.refresh}
+        />
       ) : null}
     </aside>
   );
