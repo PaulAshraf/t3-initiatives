@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Builds T3 Projects as a custom frontend against your installed T3 Code version.
+# Builds T3 Initiatives as a custom frontend against your installed T3 Code version.
 #
 # Usage:
-#   ./install.sh                # auto-detect installed T3 Code version
-#   ./install.sh 0.1.18         # build against an explicit tag (v0.1.18)
-#   T3_PROJECTS_BUILD_DIR=~/path ./install.sh
+#   ./install.sh                   # auto-detect installed T3 Code version
+#   ./install.sh 0.1.18            # build against an explicit tag (v0.1.18)
+#   T3_INITIATIVES_BUILD_DIR=~/path ./install.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-UPSTREAM_REPO="${T3_PROJECTS_UPSTREAM_REPO:-https://github.com/pingdotgg/t3code.git}"
-BUILD_DIR="${T3_PROJECTS_BUILD_DIR:-$HOME/.t3-projects/t3code}"
+UPSTREAM_REPO="${T3_INITIATIVES_UPSTREAM_REPO:-${T3_PROJECTS_UPSTREAM_REPO:-https://github.com/pingdotgg/t3code.git}}"
+BUILD_DIR="${T3_INITIATIVES_BUILD_DIR:-${T3_PROJECTS_BUILD_DIR:-$HOME/.t3-initiatives/t3code}}"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
@@ -60,7 +60,7 @@ else
   git clone --depth 1 --branch "$TAG" "$UPSTREAM_REPO" "$BUILD_DIR"
 fi
 
-say "Applying T3 Projects overlay"
+say "Applying T3 Initiatives overlay"
 node "$SCRIPT_DIR/scripts/apply.mjs" "$BUILD_DIR"
 
 say "Installing web build dependencies (vp i --filter . --filter @t3tools/web...)"

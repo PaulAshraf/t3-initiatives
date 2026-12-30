@@ -42,7 +42,7 @@ async function main() {
   await rm(join(targetRoot, OVERLAY_ONLY_DIR), { recursive: true, force: true });
   await cp(overlayRoot, targetRoot, { recursive: true, force: true });
 
-  // 1. Sidebar.tsx: render <ProjectsSidebarButton /> directly above <SidebarThreadHeader />.
+  // 1a. Sidebar.tsx: render <ProjectsSidebarButton /> directly above <SidebarThreadHeader />.
   await patchFile("apps/web/src/components/Sidebar.tsx", "ProjectsSidebarButton", (src) => {
     const importAnchor = 'import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";';
     const jsxAnchor = "<SidebarThreadHeader";
@@ -54,6 +54,46 @@ async function main() {
       )
       .replace(jsxAnchor, `<ProjectsSidebarButton />\n            ${jsxAnchor}`);
   });
+
+  // 1b. Sidebar.tsx: for Initiatives, show only the Lead Orchestrator (titled as the Initiative)
+  //     and hide side threads / threads born out of an Initiative.
+  await patchFile(
+    "apps/web/src/components/Sidebar.tsx",
+    "useInitiativeFilteredSidebarThreads",
+    (src) => {
+      const importAnchor = 'import { ProjectsSidebarButton } from "./projects/ProjectsSidebarButton";';
+      const listedAnchor = `  const listedThreads =
+    promotingDraftThreadKeys.length === 0
+      ? threads
+      : threads.map((thread) =>
+          promotingDraftThreadKeys.includes(threadShellKey(thread))
+            ? asLaunchingThread(thread)
+            : thread,
+        );`;
+      if (!src.includes(importAnchor) || !src.includes(listedAnchor)) return src;
+      return src
+        .replace(
+          importAnchor,
+          `${importAnchor}\nimport { useInitiativeFilteredSidebarThreads } from "./projects/initiativeSidebarFilter";`,
+        )
+        .replace(
+          listedAnchor,
+          `  const rawListedThreads =
+    promotingDraftThreadKeys.length === 0
+      ? threads
+      : threads.map((thread) =>
+          promotingDraftThreadKeys.includes(threadShellKey(thread))
+            ? asLaunchingThread(thread)
+            : thread,
+        );
+  const listedThreads = useInitiativeFilteredSidebarThreads(
+    rawListedThreads,
+    projects,
+    projectGroupingSettings,
+  );`,
+        );
+    },
+  );
 
   // 2. ChatHeader.tsx: clicking the project breadcrumb opens the Project Workspace.
   await patchFile("apps/web/src/components/chat/ChatHeader.tsx", "t3projects:open-project", (src) => {
@@ -106,6 +146,59 @@ async function main() {
         `${sendAnchor}\n  // Auto-send drafts or Lead Orchestrator follow-ups launched by pressing Enter on the Project/Initiative page.\n  useEffect(() => {\n    if (draftId && activeProject) {\n      const key = \`\${activeProject.environmentId}:\${activeProject.id}\`;\n      if (consumeProjectDraftAutoSend(key)) {\n        void onComposerSendStable();\n      }\n      return;\n    }\n    if (routeKind === "server" && consumeThreadAutoSend(routeThreadKey)) {\n      void onComposerSendStable();\n    }\n  }, [draftId, activeProject, routeKind, routeThreadKey, onComposerSendStable]);`,
       );
   });
+
+  // 4. useComposerSend.ts: lock an Initiative's Lead Orchestrator thread title to the
+  //    Initiative's name and omit `titleSeed` so T3's server skips auto title generation.
+  await patchFile(
+    "apps/web/src/components/chat/useComposerSend.ts",
+    "resolveInitiativeLeadTitleForNewThread",
+    (src) => {
+      const importAnchor = 'import { recordPromptSent } from "../GitHubStarPrompt";';
+      const bootstrapAnchor = `      const sendGroup = draftSendGroup(draftThread?.group, environmentId);
+      const bootstrap =
+        isLocalDraftThread || prepareWorktree
+          ? {
+              ...(isLocalDraftThread
+                ? {
+                    createThread: {
+                      projectId: activeProject.id,
+                      title,`;
+      const titleSeedAnchor = `          modelSelection: ctxSelectedModelSelection,
+          titleSeed: title,`;
+      if (
+        !src.includes(importAnchor) ||
+        !src.includes(bootstrapAnchor) ||
+        !src.includes(titleSeedAnchor)
+      ) {
+        return src;
+      }
+      return src
+        .replace(
+          importAnchor,
+          `${importAnchor}\nimport { resolveInitiativeLeadTitleForNewThread } from "../projects/initiativeSidebarFilter";`,
+        )
+        .replace(
+          bootstrapAnchor,
+          `      const initiativeLeadTitle = isLocalDraftThread
+        ? resolveInitiativeLeadTitleForNewThread(activeProject, threadIdForSend)
+        : null;
+      const sendGroup = draftSendGroup(draftThread?.group, environmentId);
+      const bootstrap =
+        isLocalDraftThread || prepareWorktree
+          ? {
+              ...(isLocalDraftThread
+                ? {
+                    createThread: {
+                      projectId: activeProject.id,
+                      title: initiativeLeadTitle ?? title,`,
+        )
+        .replace(
+          titleSeedAnchor,
+          `          modelSelection: ctxSelectedModelSelection,
+          ...(initiativeLeadTitle !== null ? {} : { titleSeed: title }),`,
+        );
+    },
+  );
 
   console.log("Overlay applied cleanly.");
 }

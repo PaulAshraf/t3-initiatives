@@ -32,6 +32,8 @@ import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useProjectIconFallbacks } from "~/state/projects";
+import { threadEnvironment } from "~/state/threads";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -122,6 +124,9 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
   const threads = useVisibleThreadShells();
   const handleNewThread = useNewThreadHandler();
   const { pinThread } = useThreadActions();
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
 
   const project = useMemo(
@@ -299,10 +304,16 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
     if (thread.pinnedAt == null) {
       void pinThread(scopeThreadRef(thread.environmentId, thread.id));
     }
+    if (thread.title !== displayTitle) {
+      void updateThreadMetadata({
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id, title: displayTitle },
+      });
+    }
     toastManager.add({
       type: "success",
       title: "Updated Lead Orchestrator",
-      description: thread.title.trim() || "Untitled thread",
+      description: displayTitle,
     });
   };
 
@@ -420,20 +431,34 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
                     <span className="shrink-0 text-xs font-medium text-foreground">
                       Lead Orchestrator
                     </span>
-                    <span aria-hidden className="text-xs text-muted-foreground/50">
-                      ·
-                    </span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {leadTitle}
-                    </span>
+                    {leadTitle !== displayTitle ? (
+                      <>
+                        <span aria-hidden className="text-xs text-muted-foreground/50">
+                          ·
+                        </span>
+                        <span className="min-w-0 truncate text-xs text-muted-foreground">
+                          {leadTitle}
+                        </span>
+                      </>
+                    ) : null}
                     {leadStatus.label !== "Done" ? (
-                      <span className={cn("shrink-0 text-xs", STATUS_TEXT_CLASS[leadStatus.tone])}>
-                        {leadStatus.label}
-                      </span>
+                      <>
+                        <span aria-hidden className="text-xs text-muted-foreground/50">
+                          ·
+                        </span>
+                        <span className={cn("shrink-0 text-xs", STATUS_TEXT_CLASS[leadStatus.tone])}>
+                          {leadStatus.label}
+                        </span>
+                      </>
                     ) : leadActivity ? (
-                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {leadActivity}
-                      </span>
+                      <>
+                        <span aria-hidden className="text-xs text-muted-foreground/50">
+                          ·
+                        </span>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                          {leadActivity}
+                        </span>
+                      </>
                     ) : null}
                   </button>
                   <SharedTooltipTrigger
