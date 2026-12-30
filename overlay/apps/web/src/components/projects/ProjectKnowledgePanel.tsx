@@ -6,6 +6,7 @@ import { useMessages } from "gt-react";
 import {
   AtSignIcon,
   BookOpenIcon,
+  BrainIcon,
   CheckIcon,
   FileCode2Icon,
   FileTextIcon,
@@ -13,10 +14,11 @@ import {
   PlusIcon,
   SaveIcon,
   SearchIcon,
+  SparklesIcon,
   TerminalIcon,
   XIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   useProjectEntriesQuery,
@@ -33,17 +35,24 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
+  buildMemoryProjectAgentsTemplate,
+  buildMemoryProjectMemoryTemplate,
+  CLAUDE_MD_BRIDGE_CONTENT,
   getPinnedKnowledgeFiles,
   pinKnowledgeFile,
+  setMemoryProjectKey,
   unpinKnowledgeFile,
 } from "./projectKnowledgeStore";
 
 interface ProjectKnowledgePanelProps {
   readonly project: EnvironmentProject;
+  readonly isMemoryProject: boolean;
   readonly onMentionFile: (relativePath: string) => void;
 }
 
-const INSTRUCTION_CANDIDATES = ["CLAUDE.md", "AGENTS.md"] as const;
+const INSTRUCTION_CANDIDATES_CODE = ["CLAUDE.md", "AGENTS.md"] as const;
+const INSTRUCTION_CANDIDATES_MEMORY = ["AGENTS.md", "CLAUDE.md"] as const;
+const MEMORY_FILE_NAME = "MEMORY.md";
 const AUTO_DOC_NAMES = new Set([
   "README.md",
   "readme.md",
@@ -54,16 +63,148 @@ const AUTO_DOC_NAMES = new Set([
   "PRD.md",
 ]);
 
-function InstructionsCard({ project }: { readonly project: EnvironmentProject }) {
+function MemoryCard({
+  project,
+  onSaved,
+}: {
+  readonly project: EnvironmentProject;
+  readonly onSaved: () => void;
+}) {
+  const m = useMessages();
+  const fileQuery = useProjectFileQuery(
+    project.environmentId,
+    project.workspaceRoot,
+    MEMORY_FILE_NAME,
+    true,
+  );
+  const writeFile = useAtomCommand(projectEnvironment.writeFile);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const result = await writeFile({
+        environmentId: project.environmentId,
+        input: {
+          cwd: project.workspaceRoot,
+          relativePath: MEMORY_FILE_NAME,
+          contents: draft,
+        },
+      });
+      if (result._tag === "Failure") {
+        const err = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not save ${MEMORY_FILE_NAME}`,
+          description: thrownErrorMessage(err, m) ?? "Write failed.",
+        });
+        return;
+      }
+      setEditing(false);
+      fileQuery.refresh();
+      onSaved();
+      toastManager.add({ type: "success", title: `Saved ${MEMORY_FILE_NAME}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const previewLines = useMemo(() => {
+    const content = fileQuery.data?.contents?.trim();
+    if (!content) return null;
+    const lines = content.split("\n");
+    const clipped = lines.slice(0, 14).join("\n");
+    return lines.length > 14 ? `${clipped}\n…` : clipped;
+  }, [fileQuery.data?.contents]);
+
+  return (
+    <div className="rounded-xl border border-primary/25 bg-card p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <BrainIcon className="size-4 text-primary" />
+          <h2 className="text-sm font-semibold text-foreground">Memory</h2>
+        </div>
+
+        {!editing ? (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            onClick={() => {
+              setDraft(
+                fileQuery.data?.contents ?? buildMemoryProjectMemoryTemplate(project.title),
+              );
+              setEditing(true);
+            }}
+          >
+            <PencilIcon className="size-3" />
+            Edit
+          </Button>
+        ) : null}
+      </div>
+
+      {!editing ? (
+        <p className="mt-1 font-mono text-[11px] text-muted-foreground">{MEMORY_FILE_NAME}</p>
+      ) : null}
+
+      {editing ? (
+        <div className="mt-3 space-y-2.5">
+          <Textarea
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            rows={12}
+            className="font-mono text-xs"
+            placeholder={buildMemoryProjectMemoryTemplate(project.title)}
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={saving}
+              onClick={() => setEditing(false)}
+            >
+              Cancel
+            </Button>
+            <Button size="xs" variant="default" disabled={saving} onClick={() => void handleSave()}>
+              <SaveIcon className="size-3" />
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </div>
+      ) : fileQuery.isPending && !previewLines ? (
+        <p className="mt-2.5 text-xs text-muted-foreground">Loading {MEMORY_FILE_NAME}…</p>
+      ) : previewLines ? (
+        <pre className="mt-2.5 max-h-56 overflow-y-auto rounded-lg border border-border/50 bg-background/60 p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground/85">
+          {previewLines}
+        </pre>
+      ) : (
+        <p className="mt-2.5 text-xs text-muted-foreground">
+          No memories recorded yet. Agents update <span className="font-mono">MEMORY.md</span> as
+          you work, or click Edit to add notes directly.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function InstructionsCard({
+  project,
+  isMemoryProject,
+}: {
+  readonly project: EnvironmentProject;
+  readonly isMemoryProject: boolean;
+}) {
   const m = useMessages();
   const rootEntries = useProjectEntriesQuery(project.environmentId, project.workspaceRoot);
   const writeFile = useAtomCommand(projectEnvironment.writeFile);
+  const candidates = isMemoryProject ? INSTRUCTION_CANDIDATES_MEMORY : INSTRUCTION_CANDIDATES_CODE;
 
   const existingInstructionFiles = useMemo(() => {
     const entries = rootEntries.data?.entries ?? [];
     const entryPaths = new Set(entries.filter((e) => e.kind === "file").map((e) => e.path));
-    return INSTRUCTION_CANDIDATES.filter((name) => entryPaths.has(name));
-  }, [rootEntries.data]);
+    return candidates.filter((name) => entryPaths.has(name));
+  }, [rootEntries.data, candidates]);
 
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const activeFile =
@@ -239,10 +380,7 @@ function InstructionsCard({ project }: { readonly project: EnvironmentProject })
               size="xs"
               variant="ghost-muted"
               onClick={() =>
-                startEditing(
-                  "AGENTS.md",
-                  `# ${project.title}\n\n## Agent instructions\n`,
-                )
+                startEditing("AGENTS.md", `# ${project.title}\n\n## Agent instructions\n`)
               }
             >
               <PlusIcon className="size-3" />
@@ -321,7 +459,7 @@ function KnowledgeFileViewer({
               </Button>
             }
           />
-          {!editing && fileQuery.data ? (
+          {!editing && fileQuery.data && !fileQuery.data.readOnly ? (
             <Button
               size="icon-xs"
               variant="ghost-muted"
@@ -349,7 +487,12 @@ function KnowledgeFileViewer({
             className="font-mono text-xs"
           />
           <div className="flex items-center justify-end gap-1.5">
-            <Button size="xs" variant="ghost-muted" disabled={saving} onClick={() => setEditing(false)}>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={saving}
+              onClick={() => setEditing(false)}
+            >
               Cancel
             </Button>
             <Button size="xs" variant="default" disabled={saving} onClick={() => void handleSave()}>
@@ -371,9 +514,15 @@ function KnowledgeFileViewer({
   );
 }
 
-export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowledgePanelProps) {
+export function ProjectKnowledgePanel({
+  project,
+  isMemoryProject,
+  onMentionFile,
+}: ProjectKnowledgePanelProps) {
+  const m = useMessages();
   const projectKey = scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
   const rootEntries = useProjectEntriesQuery(project.environmentId, project.workspaceRoot);
+  const writeFile = useAtomCommand(projectEnvironment.writeFile);
 
   const [pinnedFiles, setPinnedFiles] = useState<string[]>(() =>
     getPinnedKnowledgeFiles(projectKey),
@@ -381,6 +530,33 @@ export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowled
   const [addingFile, setAddingFile] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [viewingFile, setViewingFile] = useState<string | null>(null);
+  const [enablingMemory, setEnablingMemory] = useState(false);
+
+  const hasMemoryFileOnDisk = useMemo(() => {
+    const entries = rootEntries.data?.entries ?? [];
+    return entries.some((entry) => entry.kind === "file" && entry.path === MEMORY_FILE_NAME);
+  }, [rootEntries.data]);
+
+  const hasAgentsOnDisk = useMemo(() => {
+    const entries = rootEntries.data?.entries ?? [];
+    return entries.some((entry) => entry.kind === "file" && entry.path === "AGENTS.md");
+  }, [rootEntries.data]);
+
+  const hasClaudeOnDisk = useMemo(() => {
+    const entries = rootEntries.data?.entries ?? [];
+    return entries.some((entry) => entry.kind === "file" && entry.path === "CLAUDE.md");
+  }, [rootEntries.data]);
+
+  // Sync MEMORY.md detection into the Memory Projects registry so Projects Home stays accurate.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors on-disk MEMORY.md presence into localStorage registry for Projects Home
+  useEffect(() => {
+    if (!rootEntries.data) return;
+    if (hasMemoryFileOnDisk) {
+      setMemoryProjectKey(projectKey, true);
+    }
+  }, [rootEntries.data, hasMemoryFileOnDisk, projectKey]);
+
+  const effectiveIsMemory = isMemoryProject || hasMemoryFileOnDisk;
 
   const picker = useProjectFilePickerQuery(
     project.environmentId,
@@ -397,7 +573,7 @@ export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowled
   }, [rootEntries.data]);
 
   const knowledgeFiles = useMemo(() => {
-    const seen = new Set<string>();
+    const seen = new Set<string>([MEMORY_FILE_NAME]);
     const list: Array<{ path: string; pinned: boolean }> = [];
     for (const path of pinnedFiles) {
       if (seen.has(path)) continue;
@@ -423,9 +599,68 @@ export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowled
     if (viewingFile === path) setViewingFile(null);
   };
 
+  const handleEnableMemoryProject = async () => {
+    if (enablingMemory) return;
+    setEnablingMemory(true);
+    try {
+      const memResult = await writeFile({
+        environmentId: project.environmentId,
+        input: {
+          cwd: project.workspaceRoot,
+          relativePath: MEMORY_FILE_NAME,
+          contents: buildMemoryProjectMemoryTemplate(project.title),
+        },
+      });
+      if (memResult._tag === "Failure") {
+        const err = squashAtomCommandFailure(memResult);
+        toastManager.add({
+          type: "error",
+          title: "Could not enable Project Memory",
+          description: thrownErrorMessage(err, m) ?? "Write failed.",
+        });
+        return;
+      }
+
+      if (!hasAgentsOnDisk) {
+        await writeFile({
+          environmentId: project.environmentId,
+          input: {
+            cwd: project.workspaceRoot,
+            relativePath: "AGENTS.md",
+            contents: buildMemoryProjectAgentsTemplate(project.title),
+          },
+        });
+      }
+      if (!hasClaudeOnDisk) {
+        await writeFile({
+          environmentId: project.environmentId,
+          input: {
+            cwd: project.workspaceRoot,
+            relativePath: "CLAUDE.md",
+            contents: CLAUDE_MD_BRIDGE_CONTENT,
+          },
+        });
+      }
+
+      setMemoryProjectKey(projectKey, true);
+      rootEntries.refresh();
+      toastManager.add({
+        type: "success",
+        title: "Project Memory enabled",
+        description: "Created MEMORY.md (and starter AGENTS.md if absent).",
+      });
+    } finally {
+      setEnablingMemory(false);
+    }
+  };
+
   return (
     <aside className="space-y-4">
-      <InstructionsCard project={project} />
+      {effectiveIsMemory ? (
+        <MemoryCard project={project} onSaved={() => rootEntries.refresh()} />
+      ) : null}
+
+      <InstructionsCard project={project} isMemoryProject={effectiveIsMemory} />
 
       <div className="rounded-xl border border-border/75 bg-card p-4">
         <div className="flex items-center justify-between gap-2">
@@ -552,7 +787,7 @@ export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowled
           </div>
         ) : (
           <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">
-            Pin key docs, specs, or entry-point files here for quick reading and{" "}
+            Pin key docs, specs, or notes here for quick reading and{" "}
             <span className="font-mono">@file</span> mentions when starting new chats.
           </p>
         )}
@@ -575,11 +810,41 @@ export function ProjectKnowledgePanel({ project, onMentionFile }: ProjectKnowled
           </div>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {project.scripts.map((script) => (
-              <Badge key={script.id} variant="outline" size="default" className="font-mono text-[11px]">
+              <Badge
+                key={script.id}
+                variant="outline"
+                size="default"
+                className="font-mono text-[11px]"
+              >
                 {script.name}
               </Badge>
             ))}
           </div>
+        </div>
+      ) : null}
+
+      {!effectiveIsMemory ? (
+        <div className="rounded-xl border border-dashed border-border/70 bg-card/40 p-4">
+          <div className="flex items-center gap-2">
+            <BrainIcon className="size-3.5 text-muted-foreground" />
+            <span className="text-xs font-medium text-foreground">
+              Want cross-thread memory here?
+            </span>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Adds <span className="font-mono">MEMORY.md</span> and marks this as a Memory Project
+            (opt-in; never touches your repo unasked).
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            className="mt-2.5"
+            disabled={enablingMemory}
+            onClick={() => void handleEnableMemoryProject()}
+          >
+            <SparklesIcon className="size-3" />
+            {enablingMemory ? "Enabling…" : "Enable Project Memory"}
+          </Button>
         </div>
       ) : null}
     </aside>

@@ -10,11 +10,14 @@ import type {
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
+  BrainIcon,
+  Code2Icon,
   FolderKanbanIcon,
   PlusIcon,
   SearchIcon,
+  SparklesIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
@@ -38,6 +41,8 @@ import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarInset, SidebarTrigger } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { NewMemoryProjectDialog } from "./NewMemoryProjectDialog";
+import { getMemoryProjectKeys, subscribeMemoryProjects } from "./projectKnowledgeStore";
 import {
   buildProjectSummaries,
   compactWorkspacePath,
@@ -47,6 +52,8 @@ import {
   type ProjectThreadBucket,
 } from "./projectStatus";
 
+type HomeFilter = "all" | "memory" | "code";
+
 const DOT_TONE_CLASS: Record<"warning" | "error" | "info" | "success" | "muted", string> = {
   warning: "bg-warning",
   error: "bg-destructive",
@@ -55,8 +62,14 @@ const DOT_TONE_CLASS: Record<"warning" | "error" | "info" | "success" | "muted",
   muted: "bg-muted-foreground/60",
 };
 
+// Snapshot helper returning a stable serialized string for useSyncExternalStore.
+function getMemoryKeysSnapshot(): string {
+  return [...getMemoryProjectKeys()].sort().join("\n");
+}
+
 function ProjectCard({
   summary,
+  isMemoryProject,
   allProjects,
   environmentNameById,
   showMachineBadge,
@@ -65,6 +78,7 @@ function ProjectCard({
   onNewChat,
 }: {
   readonly summary: ProjectSummary;
+  readonly isMemoryProject: boolean;
   readonly allProjects: readonly EnvironmentProject[];
   readonly environmentNameById: ReadonlyMap<string, string>;
   readonly showMachineBadge: boolean;
@@ -98,7 +112,9 @@ function ProjectCard({
         "group flex flex-col rounded-xl border bg-card transition-colors",
         hasAttention
           ? "border-warning/35 hover:border-warning/60"
-          : "border-border/75 hover:border-border",
+          : isMemoryProject
+            ? "border-primary/25 hover:border-primary/45"
+            : "border-border/75 hover:border-border",
       )}
     >
       <div className="flex items-start gap-3 p-4 pb-3">
@@ -107,16 +123,32 @@ function ProjectCard({
           onClick={() => onOpenProject(project)}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
         >
-          <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/70">
-            <ProjectFavicon
-              project={project}
-              fallbackProjects={iconFallbacks}
-              className="size-4.5"
-            />
+          <div
+            className={cn(
+              "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border",
+              isMemoryProject
+                ? "border-primary/30 bg-primary/10 text-primary"
+                : "border-border/70 bg-background/70",
+            )}
+          >
+            {isMemoryProject ? (
+              <BrainIcon className="size-4.5" />
+            ) : (
+              <ProjectFavicon
+                project={project}
+                fallbackProjects={iconFallbacks}
+                className="size-4.5"
+              />
+            )}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h3 className="truncate text-sm font-semibold text-foreground">{displayTitle}</h3>
+              {isMemoryProject ? (
+                <Badge variant="info" size="sm">
+                  Memory
+                </Badge>
+              ) : null}
               {showMachineBadge && machineLabel ? (
                 <Badge variant="outline" size="sm" className="text-muted-foreground">
                   {machineLabel}
@@ -173,7 +205,9 @@ function ProjectCard({
           <span className="text-[11px] text-muted-foreground/80">
             {buckets.settled.length > 0
               ? `${buckets.settled.length} settled`
-              : "No active threads"}
+              : isMemoryProject
+                ? "Ready · AGENTS.md & MEMORY.md"
+                : "No active threads"}
           </span>
         ) : null}
       </div>
@@ -225,7 +259,9 @@ function ProjectCard({
         <span>
           {extraUnsettledCount > 0
             ? `+${extraUnsettledCount} more unsettled`
-            : "Open project workspace"}
+            : isMemoryProject
+              ? "Open memory project"
+              : "Open code project"}
         </span>
         <ArrowRightIcon className="size-3.5 transition-transform group-hover:translate-x-0.5" />
       </button>
@@ -279,7 +315,20 @@ export function ProjectsHomePage() {
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
   const { environments } = useEnvironments();
   const handleNewThread = useNewThreadHandler();
+
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<HomeFilter>("all");
+  const [newMemoryOpen, setNewMemoryOpen] = useState(false);
+
+  const memoryKeysSerialized = useSyncExternalStore(
+    subscribeMemoryProjects,
+    getMemoryKeysSnapshot,
+    () => "",
+  );
+  const memoryKeys = useMemo(
+    () => new Set(memoryKeysSerialized ? memoryKeysSerialized.split("\n") : []),
+    [memoryKeysSerialized],
+  );
 
   const environmentNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -300,32 +349,53 @@ export function ProjectsHomePage() {
     let inProgress = 0;
     let done = 0;
     let snoozed = 0;
+    let memoryCount = 0;
+    let codeCount = 0;
     for (const item of summaries) {
       needsYou += item.buckets.needsYou.length;
       inProgress += item.buckets.inProgress.length;
       done += item.buckets.done.length;
       snoozed += item.buckets.snoozed.length;
+      if (memoryKeys.has(item.projectKey)) {
+        memoryCount += 1;
+      } else {
+        codeCount += 1;
+      }
     }
-    return { needsYou, inProgress, done, snoozed };
-  }, [summaries]);
+    return { needsYou, inProgress, done, snoozed, memoryCount, codeCount };
+  }, [summaries, memoryKeys]);
 
   const filteredSummaries = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return summaries;
-    return summaries.filter(
-      (item) =>
+    return summaries.filter((item) => {
+      const isMem = memoryKeys.has(item.projectKey);
+      if (filter === "memory" && !isMem) return false;
+      if (filter === "code" && isMem) return false;
+      if (!q) return true;
+      return (
         item.project.title.toLowerCase().includes(q) ||
-        item.project.workspaceRoot.toLowerCase().includes(q),
-    );
-  }, [summaries, query]);
+        item.project.workspaceRoot.toLowerCase().includes(q)
+      );
+    });
+  }, [summaries, query, filter, memoryKeys]);
 
-  const activeProjects = useMemo(
-    () => filteredSummaries.filter((item) => item.buckets.unsettledCount > 0),
-    [filteredSummaries],
+  const memoryProjects = useMemo(
+    () => filteredSummaries.filter((item) => memoryKeys.has(item.projectKey)),
+    [filteredSummaries, memoryKeys],
   );
-  const quietProjects = useMemo(
-    () => filteredSummaries.filter((item) => item.buckets.unsettledCount === 0),
-    [filteredSummaries],
+  const activeCodeProjects = useMemo(
+    () =>
+      filteredSummaries.filter(
+        (item) => !memoryKeys.has(item.projectKey) && item.buckets.unsettledCount > 0,
+      ),
+    [filteredSummaries, memoryKeys],
+  );
+  const quietCodeProjects = useMemo(
+    () =>
+      filteredSummaries.filter(
+        (item) => !memoryKeys.has(item.projectKey) && item.buckets.unsettledCount === 0,
+      ),
+    [filteredSummaries, memoryKeys],
   );
 
   if (summaries.length === 0) {
@@ -366,7 +436,7 @@ export function ProjectsHomePage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <div className="relative hidden w-56 sm:block">
+          <div className="relative hidden w-48 lg:block">
             <Input
               size="compact"
               type="search"
@@ -381,18 +451,44 @@ export function ProjectsHomePage() {
             onClick={() => openCommandPalette({ open: "add-project" })}
           >
             <PlusIcon className="size-3.5" />
-            Add project
+            <span className="hidden sm:inline">Add code project</span>
+            <span className="sm:hidden">Add</span>
+          </Button>
+          <Button size="xs" variant="default" onClick={() => setNewMemoryOpen(true)}>
+            <SparklesIcon className="size-3.5" />
+            New Memory Project
           </Button>
         </div>
       </WorkspacePageHeader>
 
       <ScrollArea className="flex-1">
         <div className="mx-auto w-full max-w-5xl space-y-7 px-5 py-6 sm:px-8">
-          {/* Top summary bar */}
+          {/* Filter tabs + live unsettled counters */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">
-              Open a project for its instructions, knowledge files, and unsettled threads.
-            </p>
+            <div className="inline-flex w-fit items-center gap-1 rounded-lg border border-border/70 bg-card/70 p-0.5">
+              {(
+                [
+                  { id: "all", label: "All", count: summaries.length },
+                  { id: "memory", label: "Memory Projects", count: totals.memoryCount },
+                  { id: "code", label: "Code Projects", count: totals.codeCount },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                    filter === tab.id
+                      ? "bg-secondary text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  <span className="text-[11px] tabular-nums opacity-70">{tab.count}</span>
+                </button>
+              ))}
+            </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {totals.needsYou > 0 ? (
@@ -418,8 +514,8 @@ export function ProjectsHomePage() {
             </div>
           </div>
 
-          {/* Mobile search input */}
-          <div className="sm:hidden">
+          {/* Search input on smaller widths */}
+          <div className="lg:hidden">
             <Input
               size="compact"
               type="search"
@@ -429,7 +525,7 @@ export function ProjectsHomePage() {
             />
           </div>
 
-          {filteredSummaries.length === 0 ? (
+          {filteredSummaries.length === 0 && query.trim() ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/70 px-6 py-12 text-center">
               <SearchIcon className="size-5 text-muted-foreground/70" />
               <p className="mt-2 text-sm font-medium text-foreground">No matching projects</p>
@@ -439,23 +535,81 @@ export function ProjectsHomePage() {
             </div>
           ) : (
             <>
-              {activeProjects.length > 0 ? (
+              {/* Section 1: Memory Projects (Claude Projects / Spaces) */}
+              {filter !== "code" ? (
                 <section className="space-y-3">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-medium text-muted-foreground">
-                      With unsettled threads
-                    </h3>
+                    <BrainIcon className="size-3.5 text-primary" />
+                    <h2 className="text-xs font-medium text-foreground">Memory Projects</h2>
                     <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted-foreground">
-                      {activeProjects.length}
+                      {memoryProjects.length}
+                    </span>
+                    <span className="h-px flex-1 bg-border/60" />
+                  </div>
+
+                  {memoryProjects.length > 0 ? (
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      {memoryProjects.map((summary) => (
+                        <ProjectCard
+                          key={summary.projectKey}
+                          summary={summary}
+                          isMemoryProject
+                          allProjects={projects}
+                          environmentNameById={environmentNameById}
+                          showMachineBadge={showMachineBadge}
+                          onOpenProject={openProject}
+                          onOpenThread={openThread}
+                          onNewChat={newChatInProject}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-primary/25 bg-primary/[0.02] px-5 py-4 sm:flex-row sm:items-center">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-medium text-foreground">
+                          No Memory Projects yet
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Spin up a Claude Projects-style workspace pre-wired with{" "}
+                          <span className="font-mono text-foreground/80">AGENTS.md</span> +{" "}
+                          <span className="font-mono text-foreground/80">MEMORY.md</span> for
+                          persistent cross-thread memory.
+                        </p>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="default"
+                        className="shrink-0"
+                        onClick={() => setNewMemoryOpen(true)}
+                      >
+                        <SparklesIcon className="size-3.5" />
+                        New Memory Project
+                      </Button>
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
+              {/* Section 2: Normal T3 Code Projects with unsettled threads */}
+              {filter !== "memory" && activeCodeProjects.length > 0 ? (
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Code2Icon className="size-3.5 text-muted-foreground" />
+                    <h2 className="text-xs font-medium text-muted-foreground">
+                      Code Projects · unsettled threads
+                    </h2>
+                    <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted-foreground">
+                      {activeCodeProjects.length}
                     </span>
                     <span className="h-px flex-1 bg-border/60" />
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {activeProjects.map((summary) => (
+                    {activeCodeProjects.map((summary) => (
                       <ProjectCard
                         key={summary.projectKey}
                         summary={summary}
+                        isMemoryProject={false}
                         allProjects={projects}
                         environmentNameById={environmentNameById}
                         showMachineBadge={showMachineBadge}
@@ -468,20 +622,24 @@ export function ProjectsHomePage() {
                 </section>
               ) : null}
 
-              {quietProjects.length > 0 ? (
+              {/* Section 3: Quiet / settled Code Projects */}
+              {filter !== "memory" && quietCodeProjects.length > 0 ? (
                 <section className="space-y-3">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-medium text-muted-foreground">
-                      {activeProjects.length > 0 ? "All settled / quiet" : "All projects"}
-                    </h3>
+                    <Code2Icon className="size-3.5 text-muted-foreground/75" />
+                    <h2 className="text-xs font-medium text-muted-foreground">
+                      {activeCodeProjects.length > 0
+                        ? "Code Projects · all settled"
+                        : "Code Projects"}
+                    </h2>
                     <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted-foreground">
-                      {quietProjects.length}
+                      {quietCodeProjects.length}
                     </span>
                     <span className="h-px flex-1 bg-border/60" />
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {quietProjects.map((summary) => (
+                    {quietCodeProjects.map((summary) => (
                       <QuietProjectRow
                         key={summary.projectKey}
                         summary={summary}
@@ -496,6 +654,8 @@ export function ProjectsHomePage() {
           )}
         </div>
       </ScrollArea>
+
+      <NewMemoryProjectDialog open={newMemoryOpen} onOpenChange={setNewMemoryOpen} />
     </SidebarInset>
   );
 }

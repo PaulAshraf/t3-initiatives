@@ -1,4 +1,4 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import {
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
@@ -8,12 +8,13 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   ArrowUpIcon,
+  BrainIcon,
   FolderGit2Icon,
   GitBranchIcon,
   Settings2Icon,
   SparklesIcon,
 } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 
 import type { DraftThreadEnvMode } from "~/composerDraftStore";
 import { isElectron } from "~/env";
@@ -32,7 +33,9 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ProjectKnowledgePanel } from "./ProjectKnowledgePanel";
 import {
   clearProjectDraftAutoSend,
+  isMemoryProjectKey,
   markProjectDraftForAutoSend,
+  subscribeMemoryProjects,
 } from "./projectKnowledgeStore";
 import { compactWorkspacePath, partitionProjectThreads } from "./projectStatus";
 import { ProjectThreadList } from "./ProjectThreadList";
@@ -54,6 +57,13 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
       projects.find((item) => item.environmentId === environmentId && item.id === projectId) ??
       null,
     [projects, environmentId, projectId],
+  );
+
+  const projectKey = scopedProjectKey(scopeProjectRef(environmentId, projectId));
+  const isMemoryProject = useSyncExternalStore(
+    subscribeMemoryProjects,
+    () => isMemoryProjectKey(projectKey),
+    () => false,
   );
 
   const iconFallbacks = useProjectIconFallbacks(project, projectGroupingSettings);
@@ -104,14 +114,14 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
     const trimmed = prompt.trim();
     if (autoSend && !trimmed) return;
     setStarting(true);
-    const projectKey = `${project.environmentId}:${project.id}`;
+    const autoSendKey = `${project.environmentId}:${project.id}`;
     if (autoSend && trimmed) {
-      markProjectDraftForAutoSend(projectKey);
+      markProjectDraftForAutoSend(autoSendKey);
     }
     try {
       const opened = await handleNewThread(projectRef, {
         ...(trimmed ? { prompt: trimmed } : {}),
-        envMode,
+        envMode: isMemoryProject ? "local" : envMode,
       });
       if (opened) {
         setPrompt("");
@@ -170,12 +180,21 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
           </Button>
           <span className="text-muted-foreground/50">/</span>
           <div className="flex min-w-0 items-center gap-2">
-            <ProjectFavicon
-              project={project}
-              fallbackProjects={iconFallbacks}
-              className="size-4 shrink-0"
-            />
+            {isMemoryProject ? (
+              <BrainIcon className="size-4 shrink-0 text-primary" />
+            ) : (
+              <ProjectFavicon
+                project={project}
+                fallbackProjects={iconFallbacks}
+                className="size-4 shrink-0"
+              />
+            )}
             <span className="truncate text-sm font-medium text-foreground">{displayTitle}</span>
+            {isMemoryProject ? (
+              <Badge variant="info" size="sm" className="hidden sm:inline-flex">
+                Memory
+              </Badge>
+            ) : null}
           </div>
         </div>
 
@@ -203,17 +222,40 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
             <div className="min-w-0 flex-1 space-y-6">
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
-                  <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/75 bg-card shadow-2xs">
-                    <ProjectFavicon
-                      project={project}
-                      fallbackProjects={iconFallbacks}
-                      className="size-5"
-                    />
+                  <div
+                    className={cn(
+                      "flex size-10 shrink-0 items-center justify-center rounded-xl border shadow-2xs",
+                      isMemoryProject
+                        ? "border-primary/30 bg-primary/10 text-primary"
+                        : "border-border/75 bg-card",
+                    )}
+                  >
+                    {isMemoryProject ? (
+                      <BrainIcon className="size-5" />
+                    ) : (
+                      <ProjectFavicon
+                        project={project}
+                        fallbackProjects={iconFallbacks}
+                        className="size-5"
+                      />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h1 className="truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-                      {displayTitle}
-                    </h1>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1 className="truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+                        {displayTitle}
+                      </h1>
+                      {isMemoryProject ? (
+                        <Badge variant="info" size="default" className="gap-1">
+                          <SparklesIcon className="size-3" />
+                          Memory project
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" size="default" className="text-muted-foreground">
+                          Code project
+                        </Badge>
+                      )}
+                    </div>
                     <p className="truncate font-mono text-xs text-muted-foreground">
                       {displayPath}
                     </p>
@@ -258,38 +300,51 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
                   onKeyDown={handleComposerKeyDown}
                   rows={3}
                   disabled={starting}
-                  placeholder={`Message ${displayTitle}…`}
+                  placeholder={
+                    isMemoryProject
+                      ? `Start a new chat in ${displayTitle}… (reads AGENTS.md & MEMORY.md)`
+                      : `Message ${displayTitle}…`
+                  }
                   className="field-sizing-content max-h-56 min-h-[84px] w-full resize-none rounded-t-xl bg-transparent px-4 pt-3.5 pb-2 text-sm text-foreground outline-none placeholder:text-placeholder"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-3 py-2">
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setEnvMode("local")}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                        envMode === "local"
-                          ? "bg-secondary text-foreground"
-                          : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
-                      )}
-                    >
-                      <FolderGit2Icon className="size-3.5" />
-                      Local
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEnvMode("worktree")}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                        envMode === "worktree"
-                          ? "bg-secondary text-foreground"
-                          : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
-                      )}
-                    >
-                      <GitBranchIcon className="size-3.5" />
-                      Worktree
-                    </button>
+                    {isMemoryProject ? (
+                      <span className="inline-flex items-center gap-1.5 px-1.5 text-xs text-muted-foreground">
+                        <BrainIcon className="size-3.5 text-primary/80" />
+                        Shared memory active
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setEnvMode("local")}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                            envMode === "local"
+                              ? "bg-secondary text-foreground"
+                              : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
+                          )}
+                        >
+                          <FolderGit2Icon className="size-3.5" />
+                          Local
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEnvMode("worktree")}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                            envMode === "worktree"
+                              ? "bg-secondary text-foreground"
+                              : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground",
+                          )}
+                        >
+                          <GitBranchIcon className="size-3.5" />
+                          Worktree
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -322,11 +377,12 @@ export function ProjectWorkspacePage({ environmentId, projectId }: ProjectWorksp
               <ProjectThreadList key={`${project.environmentId}:${project.id}`} buckets={buckets} />
             </div>
 
-            {/* Right column: Claude Projects Knowledge (Instructions + Files + Scripts) */}
+            {/* Right column: Claude Projects Knowledge (Memory + Instructions + Files + Scripts) */}
             <div className="w-full shrink-0 lg:w-[340px] xl:w-[368px]">
               <ProjectKnowledgePanel
                 key={`${project.environmentId}:${project.id}`}
                 project={project}
+                isMemoryProject={isMemoryProject}
                 onMentionFile={handleMentionFile}
               />
             </div>

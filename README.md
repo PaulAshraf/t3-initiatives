@@ -8,18 +8,23 @@ Every chat runs in T3 Code's exact, unmodified `ChatView` — full composer (`@`
 
 ## What it adds
 
-- **Projects Home** (boot screen when no thread is open + **Projects** button at the top of the sidebar):
-  - Prioritizes projects with **unsettled threads** (`Done / Needs you`, `In progress`, `Snoozed`) so you immediately see what needs attention instead of landing on an empty draft.
-  - Toggle to view quiet projects or filter by name/path.
+- **Memory Projects vs Code Projects** (clearly separated on **Projects Home**, with `All` / `Memory Projects` / `Code Projects` filters):
+  - **+ New Memory Project** spins up a dedicated workspace via T3's `projectsCreateNew` RPC and pre-wires it with:
+    - `AGENTS.md` (your custom instructions + persistent memory and thread-hygiene rules)
+    - `CLAUDE.md` (`@AGENTS.md` bridge so Claude Code and Codex/Antigravity/Cursor all share the same rules)
+    - `MEMORY.md` (persistent cross-thread memory editable directly in the right rail)
+  - **Code Projects** keep your existing git repos clean (no unasked files) while bubbling projects with **unsettled threads** (`Needs you`, `In progress`, `Done`, `Snoozed`) to the top — with an opt-in **Enable Project Memory** button if you ever want cross-thread memory in a code repo too.
 - **Project Workspace** (2-column Claude Projects layout):
-  - **Main column:** Quick prompt box to start a new chat straight into T3's real `ChatView` (Local or Worktree), followed by the project's threads cleanly organized into:
-    1. **Needs you / Done** (pending approval/input, failed, or finished and not yet settled — with quick **Settle** / **Snooze** actions)
+  - **Main column:** Quick prompt box (`Enter` to send straight into T3's real `ChatView`, `⌘Enter` or **Full composer** for draft mode; `Local` / `Worktree` toggle on Code Projects), followed by the project's threads partitioned using T3's exact live state:
+    1. **Needs you** (pending approval/input, failed, or rate-limited)
     2. **In progress** (currently running / preparing / waiting)
-    3. **Snoozed** (with wake time + quick **Unsnooze** / **Settle**)
-    4. **Settled** (collapsed by default)
+    3. **Done (unsettled)** (finished, not yet settled — with quick **Settle** / **Snooze** actions)
+    4. **Snoozed** (with wake time + quick **Wake** / **Settle**)
+    5. **Settled** (collapsed by default)
   - **Right column ("Project knowledge"):**
-    - **Instructions:** Reads and edits the project's real `CLAUDE.md` / `AGENTS.md` over T3's workspace file RPC (works on local and remote machines; 1-click create if missing).
-    - **Knowledge files:** Auto-surfaces key docs (`README.md`, `CLAUDE.md`, `AGENTS.md`, `docs/`) and lets you pin any file in the repository, preview/edit it inline, or insert `@path` into the prompt box.
+    - **Memory (`MEMORY.md`):** On Memory Projects, displays and edits persistent cross-thread memory directly over T3's workspace file RPC.
+    - **Instructions (`AGENTS.md` / `CLAUDE.md`):** Reads and edits real project instructions (local or remote).
+    - **Files:** Auto-surfaces key docs (`README.md`, `ARCHITECTURE.md`, etc.) and lets you pin any file in the project, preview/edit inline, or insert `@path` into the prompt box.
 - **Native breadcrumb navigation:** Clicking the project name in any thread's header jumps straight back to that project's Workspace.
 
 ## Install
